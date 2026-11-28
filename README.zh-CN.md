@@ -20,7 +20,6 @@
 | `supabase/upgrade-from-v1.sql` | 只在从第一版（从夯到拉）升级时用 |
 | `supabase/upgrade-photos-7.sql` | 每家的图片上限从 3 张改成 7 张；已经在用的库运行一次 |
 | `manifest.webmanifest`、`icons/` | 手机「添加到主屏幕」用的名字和图标 |
-| `docs/Requirements.md` | 需求文档 |
 
 ## 怎么用
 

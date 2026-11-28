@@ -22,7 +22,6 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 | `supabase/upgrade-from-v1.sql` | Only for upgrading from the first version (从夯到拉) |
 | `supabase/upgrade-photos-7.sql` | Raises the photo limit per restaurant from 3 to 7; run it once on a database that's already in use |
 | `manifest.webmanifest`, `icons/` | Name and icons used when adding the site to a phone's home screen |
-| `docs/Requirements.md` | The product spec |
 
 ## How it works
 
