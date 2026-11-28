@@ -20,6 +20,7 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 | `config.js` | Your Supabase URL and public key go here, plus whose list visitors see |
 | `supabase/schema.sql` | Database tables, access rules and the photo bucket; run it once in Supabase |
 | `supabase/upgrade-from-v1.sql` | Only for upgrading from the first version (从夯到拉) |
+| `supabase/upgrade-photos-7.sql` | Raises the photo limit per restaurant from 3 to 7; run it once on a database that's already in use |
 | `manifest.webmanifest`, `icons/` | Name and icons used when adding the site to a phone's home screen |
 | `docs/Requirements.md` | The product spec |
 
@@ -29,22 +30,27 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 - **The list**: 10 rows (levels), plus a "待评" (to be rated) row at the bottom. New restaurants go into 待评 in the order they were added.
 - **Reading**: tap a restaurant to see its tier, full name, photos (always shown whole, never cropped; swipe left / right and they loop, so the first photo follows the last; tap a photo to see it full screen, tap again to close), details, and who added and ranked it.
 - **Search**: type in the search box. Only restaurants whose name or details match stay visible, highlighted and in their usual order; the rest are hidden. Tap × to clear.
-- **Ranking**: tap "编辑" (Edit). The page switches to a fresh, empty list plus the 待评 row. Long-press a restaurant, drag it onto a row (the row lights up and shows where it will snap; in the 夯拉 style it's the height of your finger that picks one of the two rows next to a label), let go, and tap "完成" (Done) to save. Restaurants ranked in the same batch sit left to right by when they were added, in front of the ones ranked earlier.
-- **Adding**: the square "+" next to the search box, or "添加" in the bottom bar. Enter a name, up to 3 photos (uploaded at original size; the first is the cover), and any number of details (120 characters each).
+- **Ranking**: tap "编辑" (Edit). The page switches to a fresh, empty list plus the 待评 row. Long-press a restaurant, drag it onto a row (the row lights up and shows where it will snap; in the 夯拉 style a label sits beside several rows, and it's the height of your finger that picks one), let go, and tap "完成" (Done) to save. Restaurants ranked in the same batch sit left to right by when they were added, in front of the ones ranked earlier.
+- **Adding**: the square "+" next to the search box, or "添加" in the bottom bar. Enter a name, up to 7 photos (uploaded at original size; the first is the cover), and any number of details (120 characters each).
 - **Mistakes**: in a restaurant's detail sheet, "编辑" changes its name / photos / details, "放回待评" moves it back to the 待评 row so you can rank it again, and "删除" deletes it.
 - **On a computer** (window 960px wide or more): the same site switches to a desktop layout. The list is wider and its rows wrap onto new lines instead of scrolling sideways. There's no bottom bar: the add button is the round "+" at the bottom right, and your account is the button at the top right. Clicking a restaurant opens its details in the middle of the page, with ‹ › buttons (or the arrow keys) for photos; click a photo to see it full screen; Esc closes it. Adding, deleting and ranking (drag with the mouse) work exactly as on the phone.
 
 ### Rating styles
 
-Switch with the buttons above the list; each browser remembers its own choice. The list always has 10 rows. The letter and number styles label every row; the 夯拉 style uses only the five original tiers of the meme, and each one covers two rows (for example, the row between 夯 and 顶级 belongs to 夯):
+Switch with the buttons above the list; each browser remembers its own choice. The list always has 10 rows. The letter and number styles label every row. The 夯拉 style has six labels on the left (夯, 顶级, 人上人, NPC, 拉, 拉完了), each lined up with one row; the other four rows sit between two labels, with the dividing line between those labels running through the middle of the row (for example, the second row is "between 夯 and 顶级"):
 
-| 夯拉 (5 tiers) | Letter | Number |
+| 夯拉 | Letter | Number |
 |---|---|---|
-| 夯 | A, A- | 10, 9 |
-| 顶级 | B, B- | 8, 7 |
-| 人上人 | C, C- | 6, 5 |
-| NPC | D, D- | 4, 3 |
-| 拉完了 | E, F | 2, 1 |
+| 夯 | A | 10 |
+| between 夯 and 顶级 | A- | 9 |
+| 顶级 | B | 8 |
+| between 顶级 and 人上人 | B- | 7 |
+| 人上人 | C | 6 |
+| between 人上人 and NPC | C- | 5 |
+| NPC | D | 4 |
+| between NPC and 拉 | D- | 3 |
+| 拉 | E | 2 |
+| 拉完了 | F | 1 |
 
 ## Accounts
 
@@ -67,6 +73,7 @@ Switch with the buttons above the list; each browser remembers its own choice. T
 2. Sidebar **SQL Editor** → **New query** → paste the whole of `supabase/schema.sql` → **Run**
    - **Upgrading from the first version (从夯到拉)?** First run `supabase/upgrade-from-v1.sql` (this deletes the old restaurants and reviews; existing logins are kept), then `schema.sql`.
    - Don't run `schema.sql` a second time on a database that's already set up.
+   - **Database already in use, still limited to 3 photos?** Run `supabase/upgrade-photos-7.sql` once (existing restaurants and photos are left as they are), then push the new code.
 3. Sidebar **Authentication** → **Sign In / Providers** → **Email**:
    - ⚠️ **You must turn off "Confirm email".** The site signs people in with a username, backed by an internal email address that never receives mail. With email confirmation on, nobody can sign in.
 4. Sidebar **Project Settings** → **API Keys**, and copy two values into `config.js`:
@@ -104,7 +111,7 @@ Open <http://localhost:5173>. It uses the same Supabase database as the live sit
 
 From then on, every `git push` updates the site automatically.
 
-> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=5` → `?v=6`), otherwise phone browsers may keep using the old cached copy.
+> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=7` → `?v=8`), otherwise phone browsers may keep using the old cached copy.
 
 > **When a change also needs new SQL**: run the SQL in Supabase first, then push the code. The new page doesn't work against the old database.
 
@@ -117,7 +124,7 @@ From then on, every `git push` updates the site automatically.
 
 - The site is publicly viewable: anyone with the URL can see the list, photos and details without signing in, so don't put anything too personal in them.
 - **Photo location is removed before upload.** Phone photos often record where they were taken (GPS), and photos on the site can be downloaded by anyone. JPG: the GPS data in EXIF is wiped and XMP / IPTC (which can also name a place) is blanked, without recompressing, so the pixels, orientation, colors and file size stay exactly the same. PNG: metadata and text chunks are removed. Other formats (HEIC, WebP…) are converted to JPG (at most 4096 px on the long side), which also makes HEIC viewable outside Safari.
-- Photos are stored at original size. The free Supabase plan includes 1 GB of storage, which is roughly a few hundred phone photos. Each photo also gets a small thumbnail for the list.
+- Photos are stored at original size. The free Supabase plan includes 1 GB of storage, which is roughly a few hundred phone photos (about 40–50 restaurants if every one has all 7). Each photo also gets a small thumbnail for the list.
 - If a photo can't be opened by the browser (for example HEIC in Chrome), the page says so; pick a JPG or PNG instead.
 - Free Supabase projects **pause after 7 days without any visits**. Click Restore in the dashboard to bring it back; no data is lost.
 - Use "导出备份" (Export backup) in the account sheet now and then to save a JSON copy (photos are saved as links).

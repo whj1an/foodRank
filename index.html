@@ -16,7 +16,7 @@
   <link rel="icon" type="image/png" href="icons/favicon-32.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js 以后，把 ?v= 后面的数字加 1，浏览器就不会用旧缓存 -->
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -116,7 +116,7 @@
         <input name="name" maxlength="80" autocomplete="off" placeholder="比如 Shawarma Palace">
       </label>
       <div class="field">
-        <span class="field-title">图片 <small class="muted">最多 3 张，第一张是封面</small></span>
+        <span class="field-title">图片 <small class="muted">最多 7 张，第一张是封面</small></span>
         <div class="photos" id="photoSlots"></div>
         <input id="photoInput" type="file" accept="image/*" multiple hidden>
       </div>
@@ -175,7 +175,7 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="config.js?v=6"></script>
-  <script src="app.js?v=6"></script>
+  <script src="config.js?v=7"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

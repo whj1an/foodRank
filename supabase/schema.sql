@@ -33,15 +33,16 @@ $$;
 
 -- 餐厅（页面上的一个标签）
 --   region = 地区，ottawa / toronto，两个地区互不相通
---   level  = 等级 1–10（10 = A，1 = F；夯拉样式每档管两个等级，比如 10、9 都在「夯」）；null = 还在待评区
---   photos = 最多 3 张图：[{ "src": 原图路径, "thumb": 缩略图路径 }]，第一张是封面
+--   level  = 等级 1–10（10 = A，1 = F；夯拉样式：10 夯、8 顶级、6 人上人、4 NPC、2 拉、1 拉完了，
+--            9、7、5、3 夹在上下两个中间，比如 9 是「夯和顶级之间」）；null = 还在待评区
+--   photos = 最多 7 张图：[{ "src": 原图路径, "thumb": 缩略图路径 }]，第一张是封面
 create table public.restaurants (
   id         uuid primary key default gen_random_uuid(),
   board_id   uuid not null references public.boards (id) on delete cascade,
   region     text not null check (region in ('ottawa', 'toronto')),
   name       text not null check (char_length(btrim(name)) between 1 and 80),
   details    text[] not null default '{}' check (cardinality(details) <= 20 and public.details_ok(details)),
-  photos     jsonb not null default '[]' check (jsonb_typeof(photos) = 'array' and jsonb_array_length(photos) <= 3),
+  photos     jsonb not null default '[]' check (jsonb_typeof(photos) = 'array' and jsonb_array_length(photos) <= 7),
   level      smallint check (level between 1 and 10),
   created_by uuid references public.profiles (id) on delete set null,
   created_at timestamptz not null default now(),

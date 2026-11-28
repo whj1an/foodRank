@@ -14,18 +14,32 @@ const cfg = window.FOODRANK_CONFIG || {};
 /* ---------- 评级：10 个等级，三种样式 ---------- */
 // 字母样式：下标 = 等级（10 最好，1 最差）
 const LETTERS = [null, 'F', 'E', 'D-', 'D', 'C-', 'C', 'B-', 'B', 'A-', 'A'];
-// 夯拉样式：左边只有「从夯到拉」原本的 5 档，每档占右边两行 ——
-// 上面一行是这一档本身，下面一行是它和下一档之间（比如 9 就是夯和顶级之间）
-const TIER_BLOCKS = [
-  { name: '夯', top: 10 }, // 10、9
-  { name: '顶级', top: 8 }, // 8、7
-  { name: '人上人', top: 6 }, // 6、5
-  { name: 'NPC', top: 4 }, // 4、3
-  { name: '拉完了', top: 2 }, // 2、1
+// 夯拉样式（照甲方的草图）：左边 6 个名字，右边还是 10 行。
+// 10、8、6、4、2、1 这 6 行正对着一个名字；9、7、5、3 这 4 行夹在上下两个名字中间，
+// 左边的分界线正好从这一行的正中间穿过（比如 9 就是「夯和顶级之间」）
+const TIERS = [
+  { name: '夯', level: 10 },
+  { name: '顶级', level: 8 },
+  { name: '人上人', level: 6 },
+  { name: 'NPC', level: 4 },
+  { name: '拉', level: 2 },
+  { name: '拉完了', level: 1 },
 ];
-const blockTop = (level) => level + (level % 2); // 某个等级在哪一档：9 → 10（夯），8 → 8（顶级）
-const tierName = (level) => TIER_BLOCKS.find((b) => b.top === blockTop(level)).name;
+const TIER_AT = Object.fromEntries(TIERS.map((t) => [t.level, t.name]));
+// 夯拉样式下某个等级的叫法：正对名字的就是这个名字，夹在中间的叫「夯和顶级之间」（英文名两边留空格）
+const tierName = (level) => TIER_AT[level]
+  || `${TIER_AT[level + 1]}和${TIER_AT[level - 1]}之间`.replace(/([a-z]+)/gi, ' $1 ').replace(/\s+/g, ' ').trim();
 const LEVELS_BEST_FIRST = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+// 排行榜的 grid 里，每个等级占两个「半行」：10 在第 1、2 个半行，1 在第 19、20 个。
+// 这样夯拉样式左边的名字可以从半行开始、到半行结束
+const halfOf = (level) => 2 * (10 - level) + 1;
+// 夯拉样式里一个名字的色块从第几个半行开始、跨几个半行：
+// 上面（下面）挨着的是夹在中间的行，就多占那一行的一半；挨着的是另一个名字（拉 和 拉完了），就不多占
+function tierSpan(level) {
+  const from = level === 10 ? 1 : TIER_AT[level + 1] ? halfOf(level) : halfOf(level + 1) + 1;
+  const to = level === 1 ? 20 : TIER_AT[level - 1] ? halfOf(level) + 1 : halfOf(level - 1);
+  return [from, to - from + 1];
+}
 const STYLES = ['tier', 'letter', 'number'];
 
 const REGIONS = { ottawa: 'Ottawa', toronto: 'Toronto' };
@@ -39,7 +53,7 @@ const EMAIL_DOMAIN = cfg.accountEmailDomain || 'fromhang2la.app';
 // 真正拦住别人注册的是 Supabase 后台的开关，这里只是把入口藏起来
 const ALLOW_SIGNUP = cfg.allowSignup === true;
 const BUCKET = 'photos';
-const MAX_PHOTOS = 3;
+const MAX_PHOTOS = 7; // 数据库里也限制了最多 7 张（schema.sql 的 restaurants_photos_check）
 const MAX_DETAIL = 120;
 const MAX_FILE_MB = 20;
 const THUMB_PX = 360;
@@ -107,6 +121,7 @@ function errMsg(e) {
   if (/rate limit/i.test(m)) return '操作太频繁了，请过一会儿再试';
   if (/exceeded the maximum allowed size|Payload too large/i.test(m)) return `图片太大了，每张最多 ${MAX_FILE_MB} MB`;
   if (/mime type/i.test(m)) return '这种图片格式不支持，请换成 JPG 或 PNG';
+  if (/restaurants_photos_check/i.test(m)) return '图片数量超过了数据库的上限（是不是还没在 Supabase 运行 supabase/upgrade-photos-7.sql？）';
   if (/Bucket not found/i.test(m)) return '还没有建图片存储，请按 README 运行 schema.sql';
   if (/row-level security|permission denied/i.test(m)) return '没有权限做这个操作';
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return '网络连接失败，请检查网络';
@@ -269,19 +284,24 @@ function renderBoard() {
   // 搜索时只留下相关的餐厅（高亮，顺序不变），不相关的先藏起来
   const shown = (list) => (q ? list.filter((r) => matches(r, q)) : list);
   const tierStyle = ratingStyle === 'tier';
-  const rowOf = (level) => 11 - level; // 在第几行：10 在第 1 行，1 在第 10 行
   const top = (level) => (level === 10 ? ' top' : '');
 
-  // 左边的等级：夯拉样式 5 块，每块跨两行；字母 / 数字样式每行一个
+  // 左边的等级：字母 / 数字样式每行一个。
+  // 夯拉样式 6 个色块，夹在中间的那几行被上下两个色块各分一半；名字单独一层，正对着它自己那一行
   const labels = tierStyle
-    ? TIER_BLOCKS.map((b) => `<div class="tier-label lv-${b.top}${top(b.top)}" style="grid-row:${rowOf(b.top)} / span 2">${esc(b.name)}</div>`)
-    : LEVELS_BEST_FIRST.map((level) => `<div class="tier-label lv-${level}${top(level)}" style="grid-row:${rowOf(level)}">${esc(levelLabel(level))}</div>`);
-  // 右边始终是 10 行。夯拉样式里，一块里的两行用同一个颜色（拖动高亮时和左边对得上），中间用虚线隔开
+    ? TIERS.flatMap(({ name, level }) => {
+      const [from, span] = tierSpan(level);
+      return [
+        `<div class="tier-label lv-${level}${top(level)}" style="grid-row:${from} / span ${span}"></div>`,
+        `<div class="tier-name lv-${level}" style="grid-row:${halfOf(level)} / span 2">${esc(name)}</div>`,
+      ];
+    })
+    : LEVELS_BEST_FIRST.map((level) => `<div class="tier-label lv-${level}${top(level)}" style="grid-row:${halfOf(level)} / span 2">${esc(levelLabel(level))}</div>`);
+  // 右边始终是 10 行，每行用自己等级的颜色（拖动时的高亮）。
+  // 夯拉样式里夹在中间的 9、7、5、3 行，颜色正好在上下两个名字的颜色之间
   const rows = LEVELS_BEST_FIRST.map((level) => {
     const items = isEdit ? editItems(level) : shown(rankedAt(level));
-    const color = tierStyle ? blockTop(level) : level;
-    const sub = tierStyle && level % 2 === 1 ? ' sub' : '';
-    return `<div class="tier lv-${color}${items.length ? ' has' : ' empty'}${sub}${top(level)}" style="grid-row:${rowOf(level)}"${isEdit ? ` data-drop="${level}"` : ''}>`
+    return `<div class="tier lv-${level}${items.length ? ' has' : ' empty'}${top(level)}" style="grid-row:${halfOf(level)} / span 2"${isEdit ? ` data-drop="${level}"` : ''}>`
       + `<div class="track">${items.map((r) => chip(r, !!q)).join('')}</div></div>`;
   });
   board.classList.toggle('tier-style', tierStyle);
@@ -913,7 +933,7 @@ function placeGhost() {
 
 const dropLevel = (t) => (t.dataset.drop === 'pool' ? null : Number(t.dataset.drop));
 
-// 手指所在的高度对应哪一行（手指在左边的等级列上也算；夯拉样式里一个等级跨两行，靠高度区分）。
+// 手指所在的高度对应哪一行（手指在左边的等级列上也算；夯拉样式里一个名字旁边有好几行，靠高度区分）。
 // 待评区在最上层（编辑时贴在屏幕底部），先看它；顶上的「完成」栏挡住的地方不算。
 function dropTargetAt(y) {
   const inside = (el) => { const r = el.getBoundingClientRect(); return y >= r.top && y < r.bottom; };

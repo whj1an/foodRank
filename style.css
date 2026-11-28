@@ -25,7 +25,8 @@
   color-scheme: dark;
 }
 
-/* 十个等级：从热到冷（10 = A，1 = F）。夯拉样式只用其中 5 个颜色：夯 10、顶级 8、人上人 6、NPC 4、拉完了 2 */
+/* 十个等级：从热到冷（10 = A，1 = F）。夯拉样式左边 6 个名字用 夯 10、顶级 8、人上人 6、NPC 4、拉 2、拉完了 1 的颜色；
+   夹在中间的 9、7、5、3 行用自己的颜色，正好在上下两个名字的颜色之间 */
 .lv-10 { --lv: #ff4d5e; --lv-text: #3d0a10; }
 .lv-9  { --lv: #ff7a45; --lv-text: #3d1606; }
 .lv-8  { --lv: #ffa940; --lv-text: #3d2206; }
@@ -150,7 +151,8 @@ textarea { resize: none; display: block; }
 .edit-only { display: none !important; }
 .edit-tip { flex: 1; text-align: center; }
 
-/* 排行榜：左边一列等级，右边 10 行。用 grid 摆，这样夯拉样式里一个等级可以跨两行 */
+/* 排行榜：左边一列等级，右边 10 行。用 grid 摆，每一行占两个「半行」，
+   这样夯拉样式里左边的色块可以从半行开始、到半行结束（分界线从夹在中间的那一行正中间穿过） */
 .board {
   display: grid; grid-template-columns: var(--label) minmax(0, 1fr);
   background: var(--board); border-radius: var(--radius); overflow: hidden;
@@ -161,14 +163,18 @@ textarea { resize: none; display: block; }
   min-height: calc(var(--tile) + 12px); border-top: 1px solid var(--bg);
 }
 .tier.empty { min-height: 40px; }
-.tier.sub { border-top: 1px dashed #2e2e2e; } /* 夯拉样式：同一档里的第二行 */
 .tier-label {
   grid-column: 1; display: grid; place-items: center; padding: 4px;
   background: var(--lv); color: var(--lv-text); border-top: 1px solid var(--bg);
   font-weight: 800; font-size: 16px; text-align: center; line-height: 1.15; word-break: keep-all;
 }
 .tier.top, .tier-label.top { border-top: 0; }
-.board.tier-style .tier-label { font-size: 17px; }
+/* 夯拉样式：名字是压在色块上面的一层，正对着它自己那一行（色块可能比这一行多出半行） */
+.tier-name {
+  grid-column: 1; position: relative; display: grid; place-items: center; padding: 4px;
+  color: var(--lv-text); pointer-events: none;
+  font-weight: 800; font-size: 17px; text-align: center; line-height: 1.15; word-break: keep-all;
+}
 .track {
   flex: 1; min-width: 0;
   display: flex; gap: 6px; padding: 6px; align-items: center;
@@ -285,8 +291,8 @@ dialog.sheet > form { padding-bottom: 0; }
 .tabs button { flex: 1; background: transparent; color: var(--muted); padding: 8px; }
 .tabs button.active { background: var(--chip-hover); color: var(--text); }
 
-/* 添加：图片格子 */
-.photos { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+/* 添加：图片格子（最多 7 张 + 一个「+」，一行 4 个，正好两行） */
+.photos { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .photo-slot { position: relative; aspect-ratio: 1; border-radius: var(--radius); overflow: hidden; background: var(--bg); }
 .photo-slot img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .photo-slot .cover-tag { position: absolute; left: 4px; bottom: 4px; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: rgba(0, 0, 0, .65); }
@@ -443,7 +449,7 @@ body.editing .toast { bottom: calc(var(--tile) + 70px + var(--safe-b)); }
   .tier { min-height: calc(var(--tile) + 16px); }
   .tier.empty { min-height: 52px; }
   .tier-label { font-size: 20px; }
-  .board.tier-style .tier-label { font-size: 22px; }
+  .tier-name { font-size: 22px; }
   .track { flex-wrap: wrap; overflow: visible; gap: 8px; padding: 8px; }
   .pool .track { min-height: calc(var(--tile) + 16px); }
   .chip .nm { font-size: 12px; }
