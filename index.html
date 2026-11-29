@@ -16,7 +16,7 @@
   <link rel="icon" type="image/png" href="icons/favicon-32.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js 以后，把 ?v= 后面的数字加 1，浏览器就不会用旧缓存 -->
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=10">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -193,6 +193,11 @@
     <input id="avatarInput" type="file" accept="image/*" hidden>
   </dialog>
 
+  <!-- 别人的统计（点「xxx 的榜单」旁边的头像） -->
+  <dialog id="profileDialog" class="sheet" aria-labelledby="profileName">
+    <div id="profileBody"></div>
+  </dialog>
+
   <!-- 改密码（账户里点开） -->
   <dialog id="passwordDialog" class="sheet" aria-labelledby="pwTitle">
     <form id="passwordForm" novalidate>
@@ -226,7 +231,7 @@
   <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="config.js?v=9"></script>
-  <script src="app.js?v=9"></script>
+  <script src="config.js?v=10"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

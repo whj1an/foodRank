@@ -72,6 +72,7 @@ const COMMENT_HINTS = ['野榜', '锐评你的锐评', '到此一游', '吃这�
 let sb = null;
 const state = {
   user: null, me: null, profiles: [], boardId: null, restaurants: [],
+  myRestaurants: [], // 自己那份榜单的餐厅（在看别人的榜单时，账户里的统计和导出备份用这个）
   comments: [], commentsError: null, // 当前这份榜单下面的留言
   loaded: false, loadedAt: 0, loadError: null,
 };
@@ -86,6 +87,7 @@ let drag = null;
 let detailCarousel = null; // 细节弹窗里的图片轮播（看完大图回来，停在同一张）
 let viewerCarousel = null; // 全屏看大图的轮播
 let renaming = false; // 账户里正在改昵称
+let profileId = null; // 正在看谁的统计（点榜单标题旁边的头像）
 let commentDraft = null; // 正在写 / 改的留言：{ id: 改哪条（新写的是 null）, text, hint: 灰色提示字 }
 
 /* ---------- 工具 ---------- */
@@ -324,19 +326,23 @@ async function loadAll() {
     const wanted = linkUser();
     const linked = wanted ? profiles.find((p) => p.username === wanted) || null : null;
     const boardId = linked ? linked.board_id : me ? me.board_id : await homeBoard(profiles);
-    // 留言单独处理：拿不到（比如数据库还没升级）不影响看榜单
-    const [restaurants, talk] = boardId
+    // 留言单独处理：拿不到（比如数据库还没升级）不影响看榜单。
+    // 在看别人的榜单时，顺便拿一份自己的（账户里的统计、导出备份都要用自己的）
+    const ownBoard = !!me && boardId === me.board_id;
+    const [restaurants, talk, myRows] = boardId
       ? await Promise.all([
         must(sb.from('restaurants').select('*').eq('board_id', boardId)),
         sb.from('comments').select('*').eq('board_id', boardId),
+        me && !ownBoard ? must(sb.from('restaurants').select('*').eq('board_id', me.board_id)) : null,
       ])
-      : [[], { data: [], error: null }];
+      : [[], { data: [], error: null }, null];
     if (seq !== loadSeq) return;
     if (state.user && !me) toast('没找到你的用户资料，请确认已经运行了最新的 schema.sql', true);
     if (wanted && !linked) { dropLinkUser(); toast(`没有找到用户「${wanted.slice(0, 20)}」`, true); }
     if (talk.error) console.warn('留言加载失败', talk.error);
     Object.assign(state, {
       profiles, me, boardId, restaurants,
+      myRestaurants: me ? (ownBoard ? restaurants : myRows || []) : [],
       comments: talk.data || [], commentsError: talk.error ? errMsg(talk.error) : null,
       loadError: null,
     });
@@ -371,6 +377,7 @@ function renderAll() {
   }
   if ($('#accountDialog').open) state.me ? renderAccount() : closeSheet($('#accountDialog'));
   if ($('#passwordDialog').open && !state.me) closeSheet($('#passwordDialog'));
+  if ($('#profileDialog').open) renderProfile();
 }
 
 function renderChrome() {
@@ -386,7 +393,9 @@ function renderChrome() {
   const other = !!state.boardId && !isMember();
   $('#ownerBar').hidden = !other;
   if (other) {
-    $('#ownerAvatars').innerHTML = boardMembers().map((p) => avatarHtml(p)).join('');
+    // 头像点一下，看这个人的统计
+    $('#ownerAvatars').innerHTML = boardMembers().map((p) => `<button type="button" class="owner-ava" data-profile="${esc(p.id)}"`
+      + ` aria-label="看 ${esc(displayName(p))} 的统计" title="${esc(displayName(p))}">${avatarHtml(p)}</button>`).join('');
     $('#ownerName').textContent = owners();
     $('#backMine').hidden = !me;
   }
@@ -1300,12 +1309,21 @@ function openAccount() {
 
 const CAMERA_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 5.5h2.2l1.1-1.7h4.4l1.1 1.7h2.2v7h-11z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8.9" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
+// 某个人的统计：在 TA 自己那份榜单（rows）里，TA 添加了几家（分地区）、排了几家
+function statsHtml(rows, p, rankedLabel) {
+  const added = rows.filter((r) => r.created_by === p.id);
+  const perRegion = Object.keys(REGIONS).map((k) => `<span>${REGIONS[k]}</span><b>${added.filter((r) => r.region === k).length}</b>`).join('');
+  const ranked = rows.filter((r) => r.ranked_by === p.id).length;
+  return `<div class="acct-stats">
+      <div class="big">${added.length}</div>
+      <div class="muted small">一共添加过的评价</div>
+      <div class="rows">${perRegion}<span>${esc(rankedLabel)}</span><b>${ranked}</b></div>
+    </div>`;
+}
+
 function renderAccount() {
   const me = state.me;
   const typed = $('#renameForm')?.elements.nick.value; // 正在改昵称时重新画，别把已经打的字弄丢
-  const mine = state.restaurants.filter((r) => r.created_by === me.id);
-  const perRegion = Object.keys(REGIONS).map((k) => `<span>${REGIONS[k]}</span><b>${mine.filter((r) => r.region === k).length}</b>`).join('');
-  const rankedByMe = state.restaurants.filter((r) => r.ranked_by === me.id).length;
   const others = partners();
   const nameRow = renaming
     ? `<form class="rename" id="renameForm" novalidate>
@@ -1329,11 +1347,7 @@ function renderAccount() {
       </div>
       <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
     </div>
-    <div class="acct-stats">
-      <div class="big">${mine.length}</div>
-      <div class="muted small">一共添加过的评价</div>
-      <div class="rows">${perRegion}<span>我排过的</span><b>${rankedByMe}</b></div>
-    </div>
+    ${statsHtml(state.myRestaurants, me, '我排过的')}
     <div class="acct-link">
       <div class="acct-link-main">
         <p class="muted small">我的链接（到此一游Oo）：</p>
@@ -1349,6 +1363,37 @@ function renderAccount() {
     <p class="acct-foot">${others.length
       ? `<button type="button" class="link" data-act="unbind">已绑定 ${esc(others.map(displayName).join('、'))}，取消绑定</button>`
       : '没有和其他人绑定'}</p>`;
+}
+
+/* ---------- 别人的统计：点「xxx 的榜单」旁边的头像 ---------- */
+function openProfile(id) {
+  if (!profileOf(id)) return;
+  closeAllSheets();
+  profileId = id;
+  renderProfile();
+  openSheet($('#profileDialog'));
+}
+
+function renderProfile() {
+  const p = profileOf(profileId);
+  // 统计要用这个人自己那份榜单：一般就是正在看的这份
+  const rows = p && p.board_id === state.boardId ? state.restaurants
+    : p && state.me && p.board_id === state.me.board_id ? state.myRestaurants : null;
+  if (!p || !rows) { closeSheet($('#profileDialog')); return; }
+  const partnersOf = state.profiles.filter((x) => x.board_id === p.board_id && x.id !== p.id);
+  $('#profileBody').innerHTML = `
+    <div class="sheet-head">
+      <div class="acct-head">
+        ${avatarHtml(p, 'ava-lg')}
+        <div class="acct-names">
+          <div class="acct-name"><h2 id="profileName">${esc(displayName(p))}</h2></div>
+          <p class="muted small">用户名 ${esc(p.username)}</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+    </div>
+    ${statsHtml(rows, p, 'TA 排过的')}
+    <p class="acct-foot">${partnersOf.length ? `和 ${esc(partnersOf.map(displayName).join('、'))} 共用这份榜单` : '没有和其他人绑定'}</p>`;
 }
 
 /* ---------- 昵称 ---------- */
@@ -1506,14 +1551,17 @@ async function unbind(btn) {
   });
 }
 
+// 导出自己那份榜单（就算现在正在看别人的）
 function exportBackup() {
+  const me = state.me;
+  if (!me) return;
   const data = {
     app: 'ruiping',
     version: 4,
     exported_at: new Date().toISOString(),
-    board_id: state.boardId,
-    members: boardMembers().map((p) => p.username),
-    restaurants: state.restaurants.map((r) => ({
+    board_id: me.board_id,
+    members: state.profiles.filter((p) => p.board_id === me.board_id).sort(byCreated).map((p) => p.username),
+    restaurants: state.myRestaurants.map((r) => ({
       ...r,
       created_by: usernameOf(r.created_by),
       ranked_by: r.ranked_by ? usernameOf(r.ranked_by) : null,
@@ -1701,7 +1749,10 @@ function bindEvents() {
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-go-user]');
     if (b && !b.disabled) goBoard(b.dataset.goUser);
+    const s = e.target.closest('[data-profile]'); // 榜单标题旁边的头像：看这个人的统计
+    if (s) openProfile(s.dataset.profile);
   });
+  $('#profileDialog').addEventListener('close', () => { profileId = null; });
   // 浏览器的「返回 / 前进」：网址里的 ?u= 变了，换成对应的榜单
   window.addEventListener('popstate', () => switchBoard());
 

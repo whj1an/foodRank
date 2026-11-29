@@ -167,7 +167,8 @@ textarea { resize: none; display: block; }
 .owner-bar { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px; }
 .owner-avas { display: flex; flex: none; }
 .owner-avas .ava { --s: 34px; box-shadow: 0 0 0 2px var(--bg); }
-.owner-avas .ava + .ava { margin-left: -10px; }
+.owner-ava { padding: 0; background: none; border-radius: 50%; } /* 点头像看这个人的统计 */
+.owner-ava + .owner-ava { margin-left: -10px; }
 .owner-title { font-size: 18px; font-weight: 800; min-width: 0; overflow-wrap: anywhere; line-height: 1.3; }
 .owner-bar .link { margin-left: auto; flex: none; font-size: 14px; color: var(--muted); }
 
