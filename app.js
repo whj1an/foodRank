@@ -107,6 +107,29 @@ function shortDate(iso) {
   return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}年${md}`;
 }
 
+/* ---------- 动画 ----------
+   统一用「起步快、收尾慢慢停下」的曲线，看起来比匀速的自然；手机设置里打开了「减少动态效果」的就不放 */
+const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)';
+const reduceMotion = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+// 让一组元素轻轻浮上来：从下面一点点、透明，到原位。stagger = 一个接一个的间隔（总共最多 maxDelay 毫秒）
+function animateIn(els, { y = 8, scale = 1, duration = 380, stagger = 0, maxDelay = 260 } = {}) {
+  if (reduceMotion() || !Element.prototype.animate) return;
+  const list = [...els].filter(Boolean);
+  const step = list.length > 1 ? Math.min(stagger, maxDelay / (list.length - 1)) : 0;
+  list.forEach((el, i) => el.animate(
+    [{ opacity: 0, transform: `translateY(${y}px) scale(${scale})` }, { opacity: 1, transform: 'none' }],
+    { duration, delay: i * step, easing: EASE_OUT, fill: 'backwards' },
+  ));
+}
+
+// 换榜单 / 换地区 / 进出编辑 / 第一次打开：标签一个接一个冒出来，下面几块跟着浮上来
+function animateBoard() {
+  animateIn([$('#ownerBar'), $('#listHead')].filter((el) => !el.hidden), { y: 6, duration: 320 });
+  animateIn($$('#board .chip, #pool .chip'), { y: 6, scale: 0.92, duration: 420, stagger: 18 });
+  animateIn([$('#pool'), $('#stats'), $('#comments')].filter((el) => !el.hidden), { y: 10, stagger: 50 });
+}
+
 function lsGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function lsSet(key, v) { try { localStorage.setItem(key, v); } catch { /* 无痕模式等 */ } }
 
@@ -128,8 +151,11 @@ function levelLabel(level, style = ratingStyle) {
 const boxLabel = (level) => (ratingStyle === 'letter' ? LETTERS[level] : String(level));
 
 let toastTimer;
+let toastOutTimer;
 function toast(msg, isError = false) {
   const t = $('#toast');
+  clearTimeout(toastTimer);
+  clearTimeout(toastOutTimer);
   t.textContent = msg;
   t.classList.toggle('err', isError);
   t.hidden = false;
@@ -140,10 +166,17 @@ function toast(msg, isError = false) {
       t.showPopover();
     } catch { /* 不支持 */ }
   }
-  clearTimeout(toastTimer);
+  // 从下面弹上来；到时间了往下淡出，再藏起来
+  t.classList.remove('in', 'out');
+  void t.offsetWidth; // 让「弹上来」的动画重新播一次
+  t.classList.add('in');
   toastTimer = setTimeout(() => {
-    t.hidden = true;
-    try { if (t.hidePopover && t.matches(':popover-open')) t.hidePopover(); } catch { /* 不支持 */ }
+    t.classList.replace('in', 'out');
+    toastOutTimer = setTimeout(() => {
+      t.hidden = true;
+      t.classList.remove('out');
+      try { if (t.hidePopover && t.matches(':popover-open')) t.hidePopover(); } catch { /* 不支持 */ }
+    }, reduceMotion() ? 0 : 200);
   }, isError ? 6000 : 2400);
 }
 
@@ -253,7 +286,7 @@ function goBoard(username) {
   switchBoard();
 }
 
-// 回到自己的榜单
+// 回到自己的榜单（访客：回到网站默认的那份）
 function goMine() {
   const url = new URL(location.href);
   if (url.searchParams.has('u')) {
@@ -271,6 +304,7 @@ async function switchBoard() {
   commentDraft = null;
   await loadAll();
   window.scrollTo({ top: 0 });
+  animateBoard();
 }
 
 /* ---------- 启动 ---------- */
@@ -351,9 +385,11 @@ async function loadAll() {
     console.error(e);
     state.loadError = errMsg(e);
   }
+  const first = !state.loaded;
   state.loaded = true;
   state.loadedAt = Date.now();
   renderAll();
+  if (first) animateBoard(); // 第一次打开：标签一个接一个冒出来
 }
 
 // 访客看谁的榜：config.js 里的 homeUser；没填就看餐厅最多的那个库
@@ -399,8 +435,8 @@ function renderChrome() {
     $('#ownerName').textContent = owners();
     $('#backMine').hidden = !me;
   }
-  // 好友下拉框：登录了、而且除了自己还有别人的榜单时才显示
-  $('#friendsWrap').hidden = !me || allBoards().length < 2;
+  // 好友下拉框：不止一份榜单时就显示（没登录的访客也能用，同样只能看）
+  $('#friendsWrap').hidden = allBoards().length < 2;
   if (!$('#friendsMenu').hidden) renderFriendsMenu();
 }
 
@@ -511,13 +547,41 @@ function onSearchInput() {
   renderBoard();
 }
 
-/* ---------- 弹窗 ---------- */
+/* ---------- 弹窗 ----------
+   打开：手机上从底部滑上来，电脑上在中间放大淡入（style.css 里的 sheet-in / pop-in）。
+   关闭：先把动画反着播一遍（加上 closing），播完再真正关掉。 */
+const closing = new Map(); // 正在播「关」动画的弹窗 → 取消函数
+
 function openSheet(dlg) {
+  closing.get(dlg)?.(); // 正在关的又被打开：不关了
+  if (!dlg.classList.contains('viewer')) {
+    // 从一个弹窗换到另一个：旧的直接关掉，新的背景也不再淡入一次（不然背景会闪一下）。
+    // 全屏大图例外：它是叠在细节弹窗上面的，看完要回到细节
+    const others = $$('dialog[open]').filter((d) => d !== dlg);
+    dlg.classList.toggle('swap', others.length > 0);
+    others.forEach((d) => { closing.get(d)?.(); d.close(); });
+  }
   if (!dlg.open) dlg.showModal();
 }
+
 function closeSheet(dlg) {
-  if (dlg.open) dlg.close();
+  if (!dlg.open || closing.has(dlg)) return;
+  if (reduceMotion()) { dlg.close(); return; }
+  dlg.classList.add('closing');
+  let timer = 0;
+  const finish = (closeIt) => {
+    clearTimeout(timer);
+    dlg.removeEventListener('animationend', onEnd);
+    closing.delete(dlg);
+    dlg.classList.remove('closing');
+    if (closeIt && dlg.open) dlg.close();
+  };
+  const onEnd = (e) => { if (e.target === dlg && !e.pseudoElement) finish(true); };
+  dlg.addEventListener('animationend', onEnd);
+  timer = setTimeout(() => finish(true), 360); // 万一收不到「动画播完」的通知，也到时间就关
+  closing.set(dlg, () => finish(false));
 }
+
 function closeAllSheets() {
   $$('dialog[open]').forEach(closeSheet);
 }
@@ -1030,6 +1094,7 @@ async function enterEdit() {
   document.body.classList.add('editing');
   renderBoard();
   window.scrollTo({ top: 0 });
+  animateBoard();
 }
 
 function exitEdit() {
@@ -1043,18 +1108,20 @@ const placedCount = () => (editing ? [...editing.pending.values()].filter((v) =>
 async function finishEdit() {
   if (!editing) return;
   const items = [...editing.pending].filter(([, level]) => level != null).map(([id, level]) => ({ id, level }));
-  if (!items.length) { exitEdit(); return; }
+  if (!items.length) { exitEdit(); animateBoard(); return; }
   await busy($('#doneBtn'), async () => {
     const n = await must(sb.rpc('save_ranking', { items }));
     exitEdit();
     toast(n < items.length ? `保存了 ${n} 家（有 ${items.length - n} 家刚被删掉了）` : `排好了 ${n} 家`);
     await loadAll();
+    animateBoard();
   });
 }
 
 function cancelEdit() {
   if (placedCount() && !confirm('刚才排的都不保存了？')) return;
   exitEdit();
+  animateBoard();
 }
 
 // 按住（手机约 0.25 秒；电脑直接拖）待评区或刚放进去的标签，拖到某一档
@@ -1197,6 +1264,11 @@ function endDrag(commit) {
     d.target?.classList.remove('drop-hover');
     d.el.classList.remove('lifted');
     renderBoard();
+    // 放进新的一档：落地时轻轻弹一下
+    const placed = t && $(`main .chip[data-id="${CSS.escape(d.id)}"]`);
+    if (placed && !reduceMotion() && placed.animate) {
+      placed.animate([{ transform: 'scale(1.1)' }, { transform: 'scale(.97)' }, { transform: 'none' }], { duration: 340, easing: EASE_OUT });
+    }
   }, 180);
 }
 
@@ -1403,6 +1475,7 @@ function startRename() {
   const input = $('#renameForm').elements.nick;
   input.focus();
   input.select();
+  animateIn([$('#renameForm')], { y: 0, scale: 0.98, duration: 260 });
 }
 
 function cancelRename() {
@@ -1612,7 +1685,7 @@ function commentHtml(c) {
         <button type="button" class="link" data-act="comment-delete" data-id="${esc(c.id)}">删除</button>
       </div>`
     : '';
-  return `<article class="c-item">
+  return `<article class="c-item" data-id="${esc(c.id)}">
     <button type="button" class="c-ava"${go} aria-label="去看 ${name} 的榜单">${avatarHtml(a)}</button>
     <div class="c-main">
       <div class="c-meta"><button type="button" class="c-name"${go}>${name}</button><span class="c-time">${esc(shortDate(c.created_at))}</span></div>
@@ -1642,6 +1715,7 @@ function openCommentBox(id = null, text = '') {
   ta.focus({ preventScroll: true });
   ta.setSelectionRange(ta.value.length, ta.value.length);
   $('#commentForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  animateIn([$('#commentForm')], { y: 6, duration: 320 });
 }
 
 function startComment() {
@@ -1678,6 +1752,9 @@ async function submitComment(e) {
     commentDraft = null;
     toast(d.id ? '改好了' : '锐评成功');
     await loadAll();
+    // 刚写好 / 改好的那条浮上来
+    const mine = state.comments.find((c) => c.author_id === state.me?.id);
+    if (mine) animateIn([$(`#comments .c-item[data-id="${CSS.escape(mine.id)}"]`)], { y: 8 });
   });
 }
 
@@ -1735,6 +1812,7 @@ function bindEvents() {
     renderChrome();
     renderBoard();
     window.scrollTo({ top: 0 });
+    animateBoard();
   });
   document.addEventListener('click', (e) => {
     if (!$('#regionMenu').hidden && !e.target.closest('.brand')) {
@@ -1772,6 +1850,8 @@ function bindEvents() {
     lsSet(STYLE_KEY, ratingStyle);
     renderChrome();
     renderBoard();
+    // 换样式：左边的等级名字淡入（夯拉 / A–F / 1–10）
+    animateIn($$('#board .tier-label, #board .tier-name'), { y: 0, duration: 300, stagger: 14 });
   });
 
   $('#editBtn').addEventListener('click', enterEdit);
@@ -1794,8 +1874,8 @@ function bindEvents() {
     if (!b) return;
     const act = b.dataset.act;
     if (act === 'home') {
-      // 在看别人的榜单时，「主页」就是回到自己的
-      if (viewingOther()) goMine();
+      // 在看别人的榜单时，「主页」就是回到自己的；访客回到网站默认的那份
+      if (viewingOther() || (!state.me && linkUser())) goMine();
       else { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
     else if (act === 'mine') goMine();
@@ -1818,8 +1898,9 @@ function bindEvents() {
     else if (act === 'comment-delete') deleteComment(b);
   });
 
-  // 弹窗：× 关闭、点背景关闭
+  // 弹窗：× 关闭、点背景关闭；按 Esc 或手机的「返回」也带动画关
   $$('dialog').forEach((dlg) => {
+    dlg.addEventListener('cancel', (e) => { e.preventDefault(); closeSheet(dlg); });
     dlg.addEventListener('click', (e) => {
       if (e.target.closest('[data-close]')) return closeSheet(dlg);
       if (e.target !== dlg) return;
