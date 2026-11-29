@@ -16,7 +16,7 @@
   <link rel="icon" type="image/png" href="icons/favicon-32.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js 以后，把 ?v= 后面的数字加 1，浏览器就不会用旧缓存 -->
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -54,13 +54,14 @@
     </div>
 
     <main class="wrap">
-      <!-- 登录以后打开了别人的链接（?u=用户名）：提示在看谁的排行，一键回到自己的 -->
-      <div class="viewing view-only" id="viewingBar" hidden>
-        <span>这是 <b id="viewingName"></b> 的排行，只能看</span>
-        <button type="button" class="link" data-act="mine">回到我的排行</button>
+      <!-- 看的不是自己的榜单（访客、别人的链接、好友下拉框）：顶上写「谁的榜单」；登录了的可以一键回到自己的 -->
+      <div class="owner-bar view-only" id="ownerBar" hidden>
+        <span class="owner-avas" id="ownerAvatars"></span>
+        <h2 class="owner-title"><span id="ownerName"></span> 的榜单</h2>
+        <button type="button" class="link" data-act="mine" id="backMine">回到我的</button>
       </div>
 
-      <!-- 排序列表上方：阅览模式是「样式切换 + 编辑」，编辑模式是「完成 + 提示 + 取消」 -->
+      <!-- 排序列表上方：阅览模式是「样式切换 + 好友 + 编辑」，编辑模式是「完成 + 提示 + 取消」 -->
       <div class="list-head" id="listHead">
         <div class="view-only seg" id="styleSeg" role="radiogroup" aria-label="评级样式">
           <button type="button" data-style="tier" role="radio">夯拉</button>
@@ -68,6 +69,14 @@
           <button type="button" data-style="number" role="radio">1–10</button>
         </div>
         <span id="searchInfo" class="view-only muted small" aria-live="polite"></span>
+        <!-- 好友下拉框：所有人的榜单，点一下去看（只能看） -->
+        <div class="friends view-only" id="friendsWrap" hidden>
+          <button type="button" id="friendsBtn" class="ghost small-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="friendsMenu">
+            好友
+            <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div id="friendsMenu" class="menu friends-menu" role="menu" hidden></div>
+        </div>
         <button type="button" id="editBtn" class="view-only ghost small-btn member-only" hidden>编辑</button>
 
         <button type="button" id="doneBtn" class="edit-only primary small-btn">完成</button>
@@ -78,6 +87,9 @@
       <section class="board" id="board" aria-label="排行榜"></section>
       <section class="pool" id="pool" aria-label="待评"></section>
       <p class="meta muted small" id="stats"></p>
+
+      <!-- 留言（锐评锐评）：在页面最下面 -->
+      <section class="comments view-only" id="comments" aria-label="留言" hidden></section>
     </main>
 
     <!-- 底部固定横栏：主页 / 添加 / 账户 -->
@@ -119,7 +131,8 @@
       </div>
       <label class="field">
         <span class="field-title">名称</span>
-        <input name="name" maxlength="80" autocomplete="off" placeholder="比如 Shawarma Palace">
+        <!-- 灰色提示字每次随机一句（app.js 的 NAME_HINTS） -->
+        <input name="name" maxlength="80" autocomplete="off">
       </label>
       <div class="field">
         <span class="field-title">图片 <small class="muted">最多 7 张，第一张是封面</small></span>
@@ -176,6 +189,8 @@
   <!-- 账户 -->
   <dialog id="accountDialog" class="sheet" aria-labelledby="accountName">
     <div id="accountBody"></div>
+    <!-- 点头像换头像时用的选图片框 -->
+    <input id="avatarInput" type="file" accept="image/*" hidden>
   </dialog>
 
   <!-- 改密码（账户里点开） -->
@@ -211,7 +226,7 @@
   <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="config.js?v=8"></script>
-  <script src="app.js?v=8"></script>
+  <script src="config.js?v=9"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>

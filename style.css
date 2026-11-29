@@ -121,7 +121,20 @@ textarea { resize: none; display: block; }
   background: transparent; padding: 10px 12px; text-align: left; font-size: 16px;
 }
 .menu button[aria-checked="true"]::after { content: "✓"; color: var(--text); }
-#authBtn { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#authBtn { max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+#authBtn .ava { margin-left: -5px; }
+.auth-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* 头像：圆形；有图显示图（铺满裁成正方形），没图显示名字的第一个字。--s 是大小 */
+.ava {
+  --s: 32px;
+  width: var(--s); height: var(--s); flex: none; border-radius: 50%; overflow: hidden;
+  display: inline-grid; place-items: center; background: var(--chip-hover); color: var(--text);
+  font-size: calc(var(--s) * .44); font-weight: 700; line-height: 1;
+}
+.ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ava-xs { --s: 22px; }
+.ava-lg { --s: 60px; }
 
 /* ---------- 搜索 + 添加 ---------- */
 .searchrow { display: flex; gap: 8px; padding: 4px 16px 10px; max-width: 560px; margin: 0 auto; }
@@ -150,14 +163,25 @@ textarea { resize: none; display: block; }
 #searchInfo:not(:empty) + #editBtn { margin-left: 0; }
 .edit-only { display: none !important; }
 .edit-tip { flex: 1; text-align: center; }
-/* 登录以后在看别人的排行：顶上一条提示 + 「回到我的排行」 */
-.viewing {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin: 2px 0 8px; padding: 9px 12px; font-size: 14px;
-  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius);
-}
-.viewing b { overflow-wrap: anywhere; }
-.viewing .link { flex: none; font-size: 14px; }
+/* 看的不是自己的榜单：顶上写「谁的榜单」（绑定的两个人头像叠在一起），右边「回到我的」 */
+.owner-bar { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px; }
+.owner-avas { display: flex; flex: none; }
+.owner-avas .ava { --s: 34px; box-shadow: 0 0 0 2px var(--bg); }
+.owner-avas .ava + .ava { margin-left: -10px; }
+.owner-title { font-size: 18px; font-weight: 800; min-width: 0; overflow-wrap: anywhere; line-height: 1.3; }
+.owner-bar .link { margin-left: auto; flex: none; font-size: 14px; color: var(--muted); }
+
+/* 好友下拉框：在「编辑」左边，菜单从按钮右边往下展开 */
+.friends { position: relative; flex: none; }
+#friendsBtn { display: inline-flex; align-items: center; gap: 2px; }
+#friendsBtn .caret { width: 14px; height: 14px; color: var(--muted); transition: transform .15s; }
+#friendsBtn[aria-expanded="true"] .caret { transform: rotate(180deg); }
+.friends-menu { left: auto; right: 0; min-width: 210px; max-width: min(320px, calc(100vw - 32px)); max-height: 60vh; overflow-y: auto; }
+.friends-menu button { gap: 10px; font-size: 15px; }
+.fm-who { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fm-avas { display: flex; flex: none; }
+.fm-avas .ava + .ava { margin-left: -7px; box-shadow: 0 0 0 2px var(--surface); }
+.fm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 排行榜：左边一列等级，右边 10 行。用 grid 摆，每一行占两个「半行」，
    这样夯拉样式里左边的色块可以从半行开始、到半行结束（分界线从夹在中间的那一行正中间穿过） */
@@ -378,9 +402,22 @@ dialog.viewer::backdrop { background: #000; }
 .d-actions .danger { margin-left: auto; }
 
 /* 账户 */
-.acct-head { display: flex; align-items: center; gap: 12px; }
-.avatar { width: 52px; height: 52px; border-radius: 12px; display: grid; place-items: center; background: var(--chip-hover); font-size: 22px; font-weight: 800; flex: none; }
-.acct-head h2 { font-size: 20px; overflow-wrap: anywhere; }
+.acct-head { display: flex; align-items: center; gap: 14px; flex: 1; min-width: 0; }
+/* 账户里的头像：点一下换，右下角一个小相机 */
+.avatar-btn { position: relative; flex: none; padding: 0; background: none; border-radius: 50%; }
+.avatar-cam {
+  position: absolute; right: -3px; bottom: -3px; width: 24px; height: 24px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--primary); color: var(--primary-text);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+.avatar-cam svg { width: 15px; height: 15px; }
+.acct-names { flex: 1; min-width: 0; }
+.acct-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.acct-name h2 { font-size: 20px; overflow-wrap: anywhere; }
+.acct-name .link { font-size: 13px; color: var(--muted); }
+.rename { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; }
+.rename input { flex: 1; min-width: 0; padding: 6px 10px; }
+.rename button { flex: none; }
 .acct-stats { margin: 16px 0; padding: 14px; background: var(--board); border-radius: var(--radius); }
 .acct-stats .big { font-size: 30px; font-weight: 800; line-height: 1.1; }
 .acct-stats .rows { margin-top: 8px; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 14px; color: var(--muted); }
@@ -393,6 +430,26 @@ dialog.viewer::backdrop { background: #000; }
 .acct-actions { display: flex; gap: 8px; }
 .acct-actions button { flex: 1; padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 .acct-foot { margin-top: 20px; text-align: center; font-size: 13px; color: var(--muted); }
+
+/* 留言（锐评锐评）：页面最下面 */
+.comments { margin: 26px 0 8px; }
+.c-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.c-head h3 { font-size: 16px; }
+.c-write { margin-bottom: 6px; }
+.c-item { display: flex; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.c-write + .c-item, .c-form + .c-item { border-top: 0; }
+.c-ava { flex: none; padding: 0; background: none; border-radius: 50%; }
+.c-ava .ava { --s: 36px; }
+.c-main { flex: 1; min-width: 0; }
+.c-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.c-name { padding: 0; background: none; font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-time { flex: none; font-size: 12px; color: var(--muted); }
+.c-body { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.c-actions { display: flex; gap: 16px; margin-top: 4px; }
+.c-actions .link { font-size: 13px; color: var(--muted); }
+.c-form { margin-bottom: 6px; padding: 12px 0; }
+.c-form-foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.c-form-foot .count { margin-right: auto; font-size: 12px; color: var(--muted); }
 
 /* 没配置 */
 .setup { max-width: 420px; margin: 20vh auto 0; padding: 0 20px; text-align: center; }
@@ -476,6 +533,9 @@ body.editing .toast { bottom: calc(var(--tile) + 70px + var(--safe-b)); }
   #detailDialog .carousel { aspect-ratio: 4 / 3; max-height: 56vh; }
   .d-name h2 { font-size: 22px; }
   .toast { bottom: 32px; }
+  .owner-title { font-size: 22px; }
+  .owner-avas .ava { --s: 40px; }
+  .comments { max-width: 720px; margin: 36px auto 0; }
 
   body.editing .list-head { margin: 0 0 10px; padding: 12px 0; }
   body.editing .pool { margin: 16px 0 0; }

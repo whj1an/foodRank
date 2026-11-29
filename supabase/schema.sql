@@ -13,11 +13,19 @@ create table public.boards (
 );
 
 -- 用户：用户名就是登录用的名字（小写英文字母和数字，3–20 位）
+--   nickname = 昵称（网页上显示的名字，最多 20 个字；没填就显示用户名。登录还是用用户名）
+--   avatar   = 头像在 avatars 桶里的路径（用户 id/随机名.jpg）；没有就显示名字的第一个字
 create table public.profiles (
   id         uuid primary key references auth.users (id) on delete cascade,
   username   text not null unique check (username ~ '^[a-z0-9]{3,20}$'),
   board_id   uuid not null references public.boards (id),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  nickname   text,
+  avatar     text,
+  constraint profiles_nickname_check
+    check (nickname is null or (nickname = btrim(nickname) and char_length(nickname) between 1 and 20 and nickname !~ '[[:cntrl:]]')),
+  constraint profiles_avatar_check
+    check (avatar is null or avatar ~ ('^' || id::text || '/[A-Za-z0-9_-]{1,64}\.(jpg|png|webp)$'))
 );
 create index profiles_board_id_idx on public.profiles (board_id);
 
@@ -51,6 +59,20 @@ create table public.restaurants (
   updated_at timestamptz not null default now()
 );
 create index restaurants_board_id_idx on public.restaurants (board_id);
+
+-- 留言（网页上的「锐评锐评」）：留在别人的榜单（库）下面。
+-- 每个人在每份榜单最多留一条（unique），最多 120 个字；只有写的人能改、能删，榜单的主人删不了；
+-- 自己（和绑定的人）的榜单不能留（见下面的权限）。
+create table public.comments (
+  id         uuid primary key default gen_random_uuid(),
+  board_id   uuid not null references public.boards (id) on delete cascade,
+  author_id  uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  body       text not null check (char_length(body) <= 120 and body ~ '\S'), -- 至少有一个不是空白的字
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (board_id, author_id)
+);
+create index comments_author_id_idx on public.comments (author_id);
 
 -- ---------- 自动处理 ----------
 
@@ -130,6 +152,21 @@ $$;
 create trigger restaurants_guard before insert or update on public.restaurants
   for each row execute function public.restaurants_guard();
 
+-- 改留言时记下修改时间
+create function public.comments_touch()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  new.updated_at := now();
+  return new;
+end;
+$$;
+
+create trigger comments_touch before update on public.comments
+  for each row execute function public.comments_touch();
+
 -- 点「完成」时一次保存所有刚排好的餐厅：items = [{ "id": "...", "level": 1–10 或 null }]
 -- 在一个事务里完成，所以同一批的排序时间完全相同（页面上同一批按添加时间从左往右排）
 create function public.save_ranking(items jsonb)
@@ -181,6 +218,8 @@ $$;
 -- 绑定两个人（只能在 SQL Editor 里运行，网页调用不了）：
 --   select public.bind_users('whj', 'xxr');
 -- 第二个人搬进第一个人的库，第二个人原来库里的餐厅也一起搬过去，以后两人共用一份排行。
+-- 留言：两人互相留过的言，合并以后成了「自己评自己」，删掉；第二个人的榜单收到的留言搬过来
+-- （同一个人在两边都留过的，只留第一个人榜单上的那条）。
 create function public.bind_users(first_user text, second_user text)
 returns void
 language plpgsql
@@ -195,9 +234,15 @@ begin
   if a_board is null then raise exception '找不到用户 %', first_user; end if;
   if b_board is null then raise exception '找不到用户 %', second_user; end if;
   if a_board = b_board then raise exception '% 和 % 已经绑定了', first_user, second_user; end if;
+  delete from public.comments
+   where (board_id = a_board and author_id in (select id from public.profiles where board_id = b_board))
+      or (board_id = b_board and author_id in (select id from public.profiles where board_id = a_board));
+  update public.comments set board_id = a_board
+   where board_id = b_board
+     and author_id not in (select author_id from public.comments where board_id = a_board);
   update public.restaurants set board_id = a_board where board_id = b_board;
   update public.profiles set board_id = a_board where board_id = b_board;
-  delete from public.boards where id = b_board;
+  delete from public.boards where id = b_board; -- 没搬过来的留言跟着一起删掉
 end;
 $$;
 
@@ -223,22 +268,30 @@ end;
 $$;
 
 -- ---------- 权限 ----------
--- 所有人（包括没登录的访客）都能看；登录的人只能改自己库里的餐厅。
+-- 所有人（包括没登录的访客）都能看；登录的人只能改自己库里的餐厅、自己的昵称和头像、自己写的留言。
 
 alter table public.boards      enable row level security;
 alter table public.profiles    enable row level security;
 alter table public.restaurants enable row level security;
+alter table public.comments    enable row level security;
 
--- 表权限（grant）：决定网页能不能碰这张表；RLS 再决定能碰哪几行。
+-- 表权限（grant）：决定网页能不能碰这张表（和哪几列）；RLS 再决定能碰哪几行。
 -- 有些 Supabase 项目不会自动给新表开权限，所以这里明确写出来，先全部收回再按需给。
-revoke all on public.boards, public.profiles, public.restaurants from anon, authenticated;
+revoke all on public.boards, public.profiles, public.restaurants, public.comments from anon, authenticated;
 grant usage on schema public to anon, authenticated;
-grant select on public.boards, public.profiles, public.restaurants to anon, authenticated;
+grant select on public.boards, public.profiles, public.restaurants, public.comments to anon, authenticated;
 grant insert, update, delete on public.restaurants to authenticated;
+-- 用户只能改自己的昵称和头像这两列（用户名、在哪个库都改不了）
+grant update (nickname, avatar) on public.profiles to authenticated;
+-- 留言：只能填「留给哪份榜单」和内容，写的人和时间由数据库记；改的时候只能改内容
+grant insert (board_id, body) on public.comments to authenticated;
+grant update (body) on public.comments to authenticated;
+grant delete on public.comments to authenticated;
 
 -- 函数权限：Supabase 默认允许网页调用 public 里的所有函数，所以先全部收回
 revoke execute on function public.details_ok(text[]), public.handle_new_user(), public.my_board(),
-  public.restaurants_guard(), public.save_ranking(jsonb), public.unbind(), public.bind_users(text, text)
+  public.restaurants_guard(), public.comments_touch(), public.save_ranking(jsonb), public.unbind(),
+  public.bind_users(text, text)
   from public, anon, authenticated;
 grant execute on function public.details_ok(text[]) to anon, authenticated;
 grant execute on function public.my_board() to anon, authenticated;
@@ -250,6 +303,22 @@ create policy "boards: 所有人可读" on public.boards
 
 create policy "profiles: 所有人可读" on public.profiles
   for select to anon, authenticated using (true);
+create policy "profiles: 改自己的昵称和头像" on public.profiles
+  for update to authenticated
+  using (id = (select auth.uid()))
+  with check (id = (select auth.uid()));
+
+create policy "comments: 所有人可读" on public.comments
+  for select to anon, authenticated using (true);
+create policy "comments: 给别人的榜单留言" on public.comments
+  for insert to authenticated
+  with check (author_id = (select auth.uid()) and board_id <> (select public.my_board()));
+create policy "comments: 改自己的留言" on public.comments
+  for update to authenticated
+  using (author_id = (select auth.uid()))
+  with check (author_id = (select auth.uid()) and board_id <> (select public.my_board()));
+create policy "comments: 删自己的留言" on public.comments
+  for delete to authenticated using (author_id = (select auth.uid()));
 
 create policy "restaurants: 所有人可读" on public.restaurants
   for select to anon, authenticated using (true);
@@ -283,3 +352,22 @@ create policy "photos: 传到自己库里" on storage.objects
 create policy "photos: 删自己库里的" on storage.objects
   for delete to authenticated
   using (bucket_id = 'photos' and (storage.foldername(name))[1] = (select public.my_board())::text);
+
+-- 公开的 avatars 桶（头像）：谁都能看；每个人只能往自己的文件夹（用户 id/…）里传、删。
+-- 网页会先把头像裁成 256×256 的 JPG（几十 KB），这里最大给 2 MB。
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('avatars', 'avatars', true, 2097152, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update
+  set public = excluded.public,
+      file_size_limit = excluded.file_size_limit,
+      allowed_mime_types = excluded.allowed_mime_types;
+
+create policy "avatars: 看自己的" on storage.objects
+  for select to authenticated
+  using (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);
+create policy "avatars: 传自己的" on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);
+create policy "avatars: 删自己的" on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);

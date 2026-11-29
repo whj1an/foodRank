@@ -57,10 +57,24 @@ const MAX_PHOTOS = 7; // 数据库里也限制了最多 7 张（schema.sql 的 r
 const MAX_DETAIL = 120;
 const MAX_FILE_MB = 20;
 const THUMB_PX = 360;
+const AVATAR_BUCKET = 'avatars';
+const AVATAR_PX = 256; // 头像裁成 256×256 的 JPG：手机高清屏上也清楚，文件只有几十 KB
+const MAX_NICK = 20;
+const MAX_COMMENT = 120;
+const UPGRADE_HINT = '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-friends.sql';
+// 添加餐厅时「名称」框里的灰色提示字，每次随机一句
+const NAME_HINTS = ['到此一游', '好吃么', '今天吃什么了', '饿！！！！', '饭！！！！', '请不要往排行榜里投毒',
+  '我靠好饿', '你们今天想恶评点什么？', '好言难劝饿死鬼', ':P', '吃饱了？'];
+// 「锐评锐评」留言框里的灰色提示字，每次随机一句
+const COMMENT_HINTS = ['野榜', '锐评你的锐评', '到此一游', '吃这么多？'];
 
 /* ---------- 状态 ---------- */
 let sb = null;
-const state = { user: null, me: null, profiles: [], boardId: null, restaurants: [], loaded: false, loadedAt: 0, loadError: null };
+const state = {
+  user: null, me: null, profiles: [], boardId: null, restaurants: [],
+  comments: [], commentsError: null, // 当前这份榜单下面的留言
+  loaded: false, loadedAt: 0, loadError: null,
+};
 let ratingStyle = STYLES.includes(lsGet(STYLE_KEY)) ? lsGet(STYLE_KEY) : 'tier';
 let region = REGIONS[lsGet(REGION_KEY)] ? lsGet(REGION_KEY) : 'ottawa';
 let editing = null; // 编辑模式：{ ids: [...], pending: Map(id → 等级或 null) }
@@ -71,6 +85,8 @@ let form = null; // 添加 / 编辑弹窗：{ id, photos: [...], removed: [...] 
 let drag = null;
 let detailCarousel = null; // 细节弹窗里的图片轮播（看完大图回来，停在同一张）
 let viewerCarousel = null; // 全屏看大图的轮播
+let renaming = false; // 账户里正在改昵称
+let commentDraft = null; // 正在写 / 改的留言：{ id: 改哪条（新写的是 null）, text, hint: 灰色提示字 }
 
 /* ---------- 工具 ---------- */
 const $ = (s, root = document) => root.querySelector(s);
@@ -80,6 +96,14 @@ const cssUrl = (u) => `url("${String(u).replace(/["\\\n\r]/g, (c) => encodeURICo
 const today = () => new Date().toLocaleDateString('en-CA');
 const emailOf = (username) => `${username}@${EMAIL_DOMAIN}`;
 const byCreated = (a, b) => (a.created_at || '').localeCompare(b.created_at || '');
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+// 「11月29日」；不是今年的加上年份
+function shortDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const md = `${d.getMonth() + 1}月${d.getDate()}日`;
+  return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}年${md}`;
+}
 
 function lsGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
 function lsSet(key, v) { try { localStorage.setItem(key, v); } catch { /* 无痕模式等 */ } }
@@ -123,6 +147,11 @@ function toast(msg, isError = false) {
 
 function errMsg(e) {
   const m = (e && (e.message || e.error_description || e.error)) || String(e);
+  // 网页是新的、数据库还没跑 upgrade-friends.sql
+  if (/(nickname|avatar|comments).*(does not exist|schema cache)/i.test(m)) return UPGRADE_HINT;
+  if (/comments_board_id_author_id_key/i.test(m)) return '你已经锐评过这份榜单了，可以改原来那条';
+  if (/comments_body_check/i.test(m)) return `留言最多 ${MAX_COMMENT} 个字，也不能是空白`;
+  if (/profiles_nickname_check/i.test(m)) return `昵称最多 ${MAX_NICK} 个字，也不能是空白`;
   if (/Invalid login credentials/i.test(m)) return '用户名或密码不对';
   if (/already registered|already exists|profiles_username_key|Database error saving new user/i.test(m)) return '这个用户名已经被注册了，换一个吧';
   if (/Email not confirmed/i.test(m)) return '这个网站还开着「邮箱确认」，请在 Supabase 里关掉 Confirm email';
@@ -157,12 +186,25 @@ async function busy(btn, fn) {
 
 /* ---------- 派生数据 ---------- */
 const byId = (id) => state.restaurants.find((r) => r.id === id);
-const nameOf = (id) => state.profiles.find((p) => p.id === id)?.username || '某人';
+const profileOf = (id) => state.profiles.find((p) => p.id === id) || null;
+// 网页上显示的名字：有昵称用昵称，没有就用用户名（登录、链接里还是用户名）
+const displayName = (p) => (p ? p.nickname || p.username : '某人');
+const nameOf = (id) => displayName(profileOf(id));
+const usernameOf = (id) => profileOf(id)?.username || '某人';
 const isMember = () => !!state.me && state.me.board_id === state.boardId;
 const boardMembers = () => state.profiles.filter((p) => p.board_id === state.boardId).sort(byCreated);
-const owners = () => boardMembers().map((p) => p.username).join(' & '); // 「xxr & whj」
-// 登录了，但现在看的是别人的排行（打开了别人的链接）：只能看
+const owners = () => boardMembers().map(displayName).join(' & '); // 「xxr & whj」
+// 登录了，但现在看的是别人的榜单（别人的链接、好友下拉框）：只能看
 const viewingOther = () => !!state.me && !!state.boardId && !isMember();
+// 所有人的榜单（绑定的人共用一份），按最早注册的人排
+function allBoards() {
+  const boards = new Map();
+  [...state.profiles].sort(byCreated).forEach((p) => {
+    if (!boards.has(p.board_id)) boards.set(p.board_id, []);
+    boards.get(p.board_id).push(p);
+  });
+  return [...boards].map(([id, members]) => ({ id, members }));
+}
 const partners = () => (state.me ? state.profiles.filter((p) => p.board_id === state.me.board_id && p.id !== state.me.id) : []);
 const inRegion = () => state.restaurants.filter((r) => r.region === region);
 // 排好的：同一批（同一次「完成」）的按添加时间从左往右，新的一批放在旧的前面
@@ -177,16 +219,56 @@ const editItems = (level) => editing.ids
 
 const photoUrl = (path) => (path ? sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl : '');
 const coverOf = (r) => (r.photos && r.photos[0] ? photoUrl(r.photos[0].thumb || r.photos[0].src) : '');
+const avatarUrl = (path) => (path ? sb.storage.from(AVATAR_BUCKET).getPublicUrl(path).data.publicUrl : '');
 
-/* ---------- 个人链接：网址后面加 ?u=用户名，打开就是这个人的排行 ---------- */
+// 头像：有图就显示图，没有就显示名字的第一个字
+function avatarHtml(p, cls = '') {
+  const c = `ava${cls ? ` ${cls}` : ''}`;
+  if (p?.avatar) return `<span class="${c}"><img src="${esc(avatarUrl(p.avatar))}" alt="" draggable="false"></span>`;
+  const first = [...displayName(p)][0] || '?';
+  return `<span class="${c}" aria-hidden="true">${esc(first.toUpperCase())}</span>`;
+}
+
+/* ---------- 个人链接：网址后面加 ?u=用户名，打开就是这个人的榜单 ---------- */
 const linkUser = () => (new URLSearchParams(location.search).get('u') || '').trim().toLowerCase();
 const myLink = () => `${location.origin}${location.pathname}?u=${encodeURIComponent(state.me.username)}`;
-// 把网址里的 ?u= 去掉（不刷新页面）
+// 把网址里的 ?u= 去掉（不刷新页面，也不留「返回」记录）
 function dropLinkUser() {
   const url = new URL(location.href);
   if (!url.searchParams.has('u')) return;
   url.searchParams.delete('u');
   history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+}
+
+// 去看某个人的榜单：网址换成 ?u=用户名（浏览器的「返回」能回到上一份）。看的是自己的就等于回主页
+function goBoard(username) {
+  const p = state.profiles.find((x) => x.username === username);
+  if (!p) return;
+  if (state.me && p.board_id === state.me.board_id) { goMine(); return; }
+  const url = new URL(location.href);
+  url.searchParams.set('u', p.username);
+  history.pushState(null, '', url.pathname + url.search + url.hash);
+  switchBoard();
+}
+
+// 回到自己的榜单
+function goMine() {
+  const url = new URL(location.href);
+  if (url.searchParams.has('u')) {
+    url.searchParams.delete('u');
+    history.pushState(null, '', url.pathname + url.search + url.hash);
+  }
+  switchBoard();
+}
+
+// 网址已经换好了，按网址重新加载榜单
+async function switchBoard() {
+  if (editing) exitEdit();
+  closeAllSheets();
+  closeFriendsMenu();
+  commentDraft = null;
+  await loadAll();
+  window.scrollTo({ top: 0 });
 }
 
 /* ---------- 启动 ---------- */
@@ -231,21 +313,33 @@ async function onSession(session) {
   await loadAll();
 }
 
-// 显示哪份排行：网址里有 ?u=用户名 就看这个人的；没有的话，登录了看自己的，访客看 homeUser 的
+// 显示哪份榜单：网址里有 ?u=用户名 就看这个人的；没有的话，登录了看自己的，访客看 homeUser 的
 let loadSeq = 0;
 async function loadAll() {
-  const seq = ++loadSeq; // 几次加载撞在一起时（比如刚好在切换排行），只用最后一次的结果
+  const seq = ++loadSeq; // 几次加载撞在一起时（比如刚好在切换榜单），只用最后一次的结果
   try {
-    const profiles = await must(sb.from('profiles').select('id, username, board_id, created_at'));
+    // select('*')：数据库还没加昵称、头像这两列时也照样能用
+    const profiles = await must(sb.from('profiles').select('*'));
     const me = state.user ? profiles.find((p) => p.id === state.user.id) || null : null;
     const wanted = linkUser();
     const linked = wanted ? profiles.find((p) => p.username === wanted) || null : null;
     const boardId = linked ? linked.board_id : me ? me.board_id : await homeBoard(profiles);
-    const restaurants = boardId ? await must(sb.from('restaurants').select('*').eq('board_id', boardId)) : [];
+    // 留言单独处理：拿不到（比如数据库还没升级）不影响看榜单
+    const [restaurants, talk] = boardId
+      ? await Promise.all([
+        must(sb.from('restaurants').select('*').eq('board_id', boardId)),
+        sb.from('comments').select('*').eq('board_id', boardId),
+      ])
+      : [[], { data: [], error: null }];
     if (seq !== loadSeq) return;
     if (state.user && !me) toast('没找到你的用户资料，请确认已经运行了最新的 schema.sql', true);
     if (wanted && !linked) { dropLinkUser(); toast(`没有找到用户「${wanted.slice(0, 20)}」`, true); }
-    Object.assign(state, { profiles, me, boardId, restaurants, loadError: null });
+    if (talk.error) console.warn('留言加载失败', talk.error);
+    Object.assign(state, {
+      profiles, me, boardId, restaurants,
+      comments: talk.data || [], commentsError: talk.error ? errMsg(talk.error) : null,
+      loadError: null,
+    });
   } catch (e) {
     if (seq !== loadSeq) return;
     console.error(e);
@@ -271,6 +365,7 @@ async function homeBoard(profiles) {
 function renderAll() {
   renderChrome();
   renderBoard();
+  renderComments();
   if (detailId && $('#detailDialog').open) {
     if (byId(detailId)) renderDetail(); else closeSheet($('#detailDialog'));
   }
@@ -282,10 +377,49 @@ function renderChrome() {
   $('#regionName').textContent = REGIONS[region];
   $$('#regionMenu [data-region]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.region === region)));
   $$('#styleSeg [data-style]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.style === ratingStyle)));
-  $('#authBtn').textContent = state.me ? state.me.username : (ALLOW_SIGNUP ? '登录 / 注册' : '登录');
+  const me = state.me;
+  $('#authBtn').innerHTML = me
+    ? `${avatarHtml(me, 'ava-xs')}<span class="auth-name">${esc(displayName(me))}</span>`
+    : esc(ALLOW_SIGNUP ? '登录 / 注册' : '登录');
   $('#editBtn').hidden = !isMember();
-  $('#viewingBar').hidden = !viewingOther();
-  $('#viewingName').textContent = viewingOther() ? owners() : '';
+  // 看的不是自己的榜单（访客、别人的链接、好友下拉框）：顶上写「谁的榜单」；自己的不写
+  const other = !!state.boardId && !isMember();
+  $('#ownerBar').hidden = !other;
+  if (other) {
+    $('#ownerAvatars').innerHTML = boardMembers().map((p) => avatarHtml(p)).join('');
+    $('#ownerName').textContent = owners();
+    $('#backMine').hidden = !me;
+  }
+  // 好友下拉框：登录了、而且除了自己还有别人的榜单时才显示
+  $('#friendsWrap').hidden = !me || allBoards().length < 2;
+  if (!$('#friendsMenu').hidden) renderFriendsMenu();
+}
+
+/* ---------- 好友下拉框：所有人的榜单，点一下去看（只能看，不能改） ---------- */
+function renderFriendsMenu() {
+  const mine = state.me?.board_id;
+  const boards = allBoards().sort((a, b) => Number(b.id === mine) - Number(a.id === mine)); // 自己的放最上面
+  $('#friendsMenu').innerHTML = boards.map(({ id, members }) => {
+    const label = id === mine ? '我的榜单' : members.map(displayName).join(' & ');
+    return `<button type="button" role="menuitemradio" aria-checked="${id === state.boardId}" data-go-user="${esc(members[0].username)}">`
+      + `<span class="fm-who"><span class="fm-avas">${members.map((p) => avatarHtml(p, 'ava-xs')).join('')}</span>`
+      + `<span class="fm-name">${esc(label)}</span></span></button>`;
+  }).join('');
+}
+
+function toggleFriendsMenu(e) {
+  e.stopPropagation();
+  const menu = $('#friendsMenu');
+  if (menu.hidden) renderFriendsMenu();
+  menu.hidden = !menu.hidden;
+  $('#friendsBtn').setAttribute('aria-expanded', String(!menu.hidden));
+  $('#regionMenu').hidden = true;
+  $('#regionBtn').setAttribute('aria-expanded', 'false');
+}
+
+function closeFriendsMenu() {
+  $('#friendsMenu').hidden = true;
+  $('#friendsBtn').setAttribute('aria-expanded', 'false');
 }
 
 function chip(r, hit = false) {
@@ -575,7 +709,7 @@ function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}
 /* ---------- 添加 / 编辑餐厅 ---------- */
 function openEditor(r = null) {
   if (!state.me) return openAuth('login', '登录后才能添加餐厅');
-  if (!isMember()) return toast(`这是 ${owners()} 的排行，回到自己的排行才能添加`, true);
+  if (!isMember()) return toast(`这是 ${owners()} 的榜单，回到自己的榜单才能添加`, true);
   form = {
     id: r?.id || null,
     photos: (r?.photos || []).map((p) => ({ kind: 'old', src: p.src, thumb: p.thumb, preview: photoUrl(p.thumb || p.src) })),
@@ -586,6 +720,7 @@ function openEditor(r = null) {
   const f = $('#editForm');
   f.reset();
   f.elements.name.value = r?.name || '';
+  f.elements.name.placeholder = pick(NAME_HINTS);
   $('#detailFields').innerHTML = '';
   (r?.details || []).forEach((d) => addDetailField(d, false));
   updateDetailEmpty();
@@ -1158,21 +1293,39 @@ async function submitAuth(e) {
 function openAccount() {
   if (!state.me) return openAuth('login');
   closeAllSheets();
+  renaming = false;
   renderAccount();
   openSheet($('#accountDialog'));
 }
 
+const CAMERA_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 5.5h2.2l1.1-1.7h4.4l1.1 1.7h2.2v7h-11z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8.9" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+
 function renderAccount() {
   const me = state.me;
+  const typed = $('#renameForm')?.elements.nick.value; // 正在改昵称时重新画，别把已经打的字弄丢
   const mine = state.restaurants.filter((r) => r.created_by === me.id);
   const perRegion = Object.keys(REGIONS).map((k) => `<span>${REGIONS[k]}</span><b>${mine.filter((r) => r.region === k).length}</b>`).join('');
   const rankedByMe = state.restaurants.filter((r) => r.ranked_by === me.id).length;
   const others = partners();
+  const nameRow = renaming
+    ? `<form class="rename" id="renameForm" novalidate>
+        <input name="nick" maxlength="${MAX_NICK}" value="${esc(typed ?? me.nickname ?? '')}" placeholder="${esc(me.username)}"
+          aria-label="昵称" autocomplete="off" enterkeyhint="done">
+        <button type="submit" class="primary small-btn" id="renameSubmit">保存</button>
+        <button type="button" class="ghost small-btn" data-act="rename-cancel">取消</button>
+      </form>`
+    : `<div class="acct-name"><h2 id="accountName">${esc(displayName(me))}</h2>
+        <button type="button" class="link small" data-act="rename">改名</button></div>`;
   $('#accountBody').innerHTML = `
     <div class="sheet-head">
       <div class="acct-head">
-        <div class="avatar">${esc(me.username.slice(0, 1).toUpperCase())}</div>
-        <div><h2 id="accountName">${esc(me.username)}</h2><p class="muted small">用户</p></div>
+        <button type="button" class="avatar-btn" data-act="avatar" aria-label="换头像" title="换头像">
+          ${avatarHtml(me, 'ava-lg')}<span class="avatar-cam" aria-hidden="true">${CAMERA_ICON}</span>
+        </button>
+        <div class="acct-names">
+          ${nameRow}
+          <p class="muted small">用户名 ${esc(me.username)}</p>
+        </div>
       </div>
       <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
     </div>
@@ -1183,7 +1336,7 @@ function renderAccount() {
     </div>
     <div class="acct-link">
       <div class="acct-link-main">
-        <p class="muted small">我的链接：发给别人，打开就是${others.length ? '你们' : '你'}的排行（只能看）</p>
+        <p class="muted small">我的链接（到此一游Oo）：</p>
         <p class="url" id="myLink">${esc(myLink())}</p>
       </div>
       <button type="button" class="ghost small-btn" data-act="copylink">复制</button>
@@ -1194,8 +1347,87 @@ function renderAccount() {
       <button type="button" data-act="logout">退出登录</button>
     </div>
     <p class="acct-foot">${others.length
-      ? `<button type="button" class="link" data-act="unbind">已绑定 ${esc(others.map((p) => p.username).join('、'))}，取消绑定</button>`
+      ? `<button type="button" class="link" data-act="unbind">已绑定 ${esc(others.map(displayName).join('、'))}，取消绑定</button>`
       : '没有和其他人绑定'}</p>`;
+}
+
+/* ---------- 昵称 ---------- */
+function startRename() {
+  renaming = true;
+  renderAccount();
+  const input = $('#renameForm').elements.nick;
+  input.focus();
+  input.select();
+}
+
+function cancelRename() {
+  renaming = false;
+  renderAccount();
+}
+
+async function saveNickname(e) {
+  e.preventDefault();
+  const nick = $('#renameForm').elements.nick.value.replace(/\s+/g, ' ').trim();
+  await busy($('#renameSubmit'), async () => {
+    await must(sb.from('profiles').update({ nickname: nick || null }).eq('id', state.me.id));
+    renaming = false;
+    toast(nick ? '昵称改好了' : '昵称清空了，会显示用户名');
+    await loadAll();
+  });
+}
+
+/* ---------- 头像：点账户里的头像换一张 ---------- */
+// 从图片正中间裁一个正方形，缩成 size×size 的 JPG（画布不会带上原图的位置等附加信息）
+async function squareJpeg(file, size, quality) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const w = img.naturalWidth;
+    const h = img.naturalHeight;
+    const side = Math.min(w, h);
+    const out = Math.max(1, Math.min(size, side));
+    const c = document.createElement('canvas');
+    c.width = out;
+    c.height = out;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#363636'; // 透明的 PNG 底下垫一层灰
+    ctx.fillRect(0, 0, out, out);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, out, out);
+    return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', quality));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function changeAvatar(file) {
+  const me = state.me;
+  if (!me || !file) return;
+  if (!/^image\//.test(file.type || 'image/')) { toast('这不是图片', true); return; }
+  const btn = $('#accountBody [data-act="avatar"]') || $('#authBtn');
+  await busy(btn, async () => {
+    let blob;
+    try {
+      blob = await squareJpeg(file, AVATAR_PX, 0.88);
+    } catch {
+      throw new Error('这张图片浏览器打不开（可能是 HEIC 格式），请换成 JPG 或 PNG');
+    }
+    const path = `${me.id}/${uid()}.jpg`;
+    const bucket = sb.storage.from(AVATAR_BUCKET);
+    const up = await bucket.upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false });
+    if (up.error) throw (/Bucket not found/i.test(up.error.message || '') ? new Error(UPGRADE_HINT) : up.error);
+    try {
+      await must(sb.from('profiles').update({ avatar: path }).eq('id', me.id));
+    } catch (e) {
+      await bucket.remove([path]);
+      throw e;
+    }
+    if (me.avatar) bucket.remove([me.avatar]); // 旧头像不要了
+    toast('头像换好了');
+    await loadAll();
+  });
 }
 
 // 复制「我的链接」。有些 App 里的浏览器不让网页直接复制，那就把链接选中，让人自己长按复制
@@ -1213,14 +1445,6 @@ async function copyLink() {
   let copied = false;
   try { copied = document.execCommand('copy'); } catch { /* 不支持 */ }
   toast(copied ? '链接复制好了，发给朋友吧' : '没能自动复制，链接已经选中，长按复制一下', !copied);
-}
-
-// 看完别人的排行，回到自己的
-async function goMine() {
-  closeAllSheets();
-  dropLinkUser();
-  await loadAll();
-  window.scrollTo({ top: 0 });
 }
 
 /* ---------- 改密码 ---------- */
@@ -1273,7 +1497,7 @@ async function submitPassword(e) {
 }
 
 async function unbind(btn) {
-  const names = partners().map((p) => p.username).join('、');
+  const names = partners().map(displayName).join('、');
   if (!confirm(`取消和 ${names} 的绑定？\n\n解绑后你们各自保留一份现在的排行，之后各记各的，互相看不到对方新加的餐厅。`)) return;
   await busy(btn, async () => {
     await must(sb.rpc('unbind'));
@@ -1291,8 +1515,8 @@ function exportBackup() {
     members: boardMembers().map((p) => p.username),
     restaurants: state.restaurants.map((r) => ({
       ...r,
-      created_by: nameOf(r.created_by),
-      ranked_by: r.ranked_by ? nameOf(r.ranked_by) : null,
+      created_by: usernameOf(r.created_by),
+      ranked_by: r.ranked_by ? usernameOf(r.ranked_by) : null,
       photo_urls: (r.photos || []).map((p) => photoUrl(p.src)),
     })),
   };
@@ -1302,6 +1526,121 @@ function exportBackup() {
   a.download = `ruiping-backup-${today()}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+/* ---------- 留言（锐评锐评）：在页面最下面 ----------
+   去别人的榜单可以留一条（最多 120 字的纯文字），自己写的能改、能删；
+   自己的榜单不能评自己，别人留在你榜单上的你也删不了。点头像或名字去看留言的人的榜单。 */
+function renderComments() {
+  const box = $('#comments');
+  if (!state.loaded || !state.boardId) { box.hidden = true; return; }
+  box.hidden = false;
+  const own = isMember();
+  const list = [...state.comments].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+  const mine = state.me ? list.find((c) => c.author_id === state.me.id) : null;
+  const canWrite = !own && !mine; // 访客也显示按钮，点了先登录
+  let html = `<div class="c-head"><h3>留言</h3>${list.length ? `<span class="muted small">${list.length} 条</span>` : ''}</div>`;
+  if (state.commentsError) {
+    box.innerHTML = `${html}<p class="empty-note">${esc(state.commentsError)}</p>`;
+    return;
+  }
+  if (canWrite) {
+    html += commentDraft && !commentDraft.id
+      ? commentFormHtml()
+      : '<button type="button" class="ghost block c-write" data-act="comment">锐评锐评</button>';
+  }
+  html += list.map((c) => (commentDraft?.id === c.id ? commentFormHtml() : commentHtml(c))).join('');
+  if (!list.length) html += `<p class="empty-note">${own ? '还没有人来锐评你的榜单' : '还没有人锐评，来做第一个'}</p>`;
+  box.innerHTML = html;
+}
+
+function commentHtml(c) {
+  const a = profileOf(c.author_id);
+  const name = esc(displayName(a));
+  const go = a ? ` data-go-user="${esc(a.username)}"` : ' disabled';
+  const actions = state.me && c.author_id === state.me.id
+    ? `<div class="c-actions">
+        <button type="button" class="link" data-act="comment-edit" data-id="${esc(c.id)}">编辑</button>
+        <button type="button" class="link" data-act="comment-delete" data-id="${esc(c.id)}">删除</button>
+      </div>`
+    : '';
+  return `<article class="c-item">
+    <button type="button" class="c-ava"${go} aria-label="去看 ${name} 的榜单">${avatarHtml(a)}</button>
+    <div class="c-main">
+      <div class="c-meta"><button type="button" class="c-name"${go}>${name}</button><span class="c-time">${esc(shortDate(c.created_at))}</span></div>
+      <p class="c-body">${esc(c.body)}</p>
+      ${actions}
+    </div>
+  </article>`;
+}
+
+function commentFormHtml() {
+  const d = commentDraft;
+  return `<form class="c-form" id="commentForm" novalidate>
+    <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" placeholder="${esc(d.hint)}" aria-label="留言">${esc(d.text)}</textarea>
+    <div class="c-form-foot">
+      <span class="count">${d.text.length}/${MAX_COMMENT}</span>
+      <button type="button" class="ghost small-btn" data-act="comment-cancel">取消</button>
+      <button type="submit" class="primary small-btn" id="commentSubmit">${d.id ? '保存' : '发布'}</button>
+    </div>
+  </form>`;
+}
+
+function openCommentBox(id = null, text = '') {
+  commentDraft = { id, text, hint: pick(COMMENT_HINTS) };
+  renderComments();
+  const ta = $('#commentForm textarea');
+  if (!ta) return;
+  ta.focus({ preventScroll: true });
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  $('#commentForm').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+function startComment() {
+  if (!state.me) return openAuth('login', '登录后才能锐评');
+  if (isMember()) return; // 不能评自己
+  openCommentBox();
+}
+
+function editComment(id) {
+  const c = state.comments.find((x) => x.id === id);
+  if (c) openCommentBox(id, c.body);
+}
+
+function cancelComment() {
+  commentDraft = null;
+  renderComments();
+}
+
+async function submitComment(e) {
+  e.preventDefault();
+  const d = commentDraft;
+  if (!d) return;
+  const body = $('#commentForm').elements.body.value.trim();
+  if (!body) { toast('先写点什么', true); return; }
+  await busy($('#commentSubmit'), async () => {
+    try {
+      if (d.id) await must(sb.from('comments').update({ body }).eq('id', d.id));
+      else await must(sb.from('comments').insert({ board_id: state.boardId, body }));
+    } catch (err) {
+      // 在别的设备上已经留过了：收起来，拿最新的
+      if (/comments_board_id_author_id_key/i.test(err?.message || '')) { commentDraft = null; await loadAll(); }
+      throw err;
+    }
+    commentDraft = null;
+    toast(d.id ? '改好了' : '锐评成功');
+    await loadAll();
+  });
+}
+
+async function deleteComment(btn) {
+  if (!confirm('删除你的这条锐评？')) return;
+  await busy(btn, async () => {
+    await must(sb.from('comments').delete().eq('id', btn.dataset.id));
+    commentDraft = null;
+    toast('已删除');
+    await loadAll();
+  });
 }
 
 /* ---------- 删除 / 放回待评 ---------- */
@@ -1336,6 +1675,7 @@ function bindEvents() {
     const menu = $('#regionMenu');
     menu.hidden = !menu.hidden;
     $('#regionBtn').setAttribute('aria-expanded', String(!menu.hidden));
+    closeFriendsMenu();
   });
   $('#regionMenu').addEventListener('click', (e) => {
     const b = e.target.closest('[data-region]');
@@ -1353,7 +1693,17 @@ function bindEvents() {
       $('#regionMenu').hidden = true;
       $('#regionBtn').setAttribute('aria-expanded', 'false');
     }
+    if (!$('#friendsMenu').hidden && !e.target.closest('.friends')) closeFriendsMenu();
   });
+
+  // 好友下拉框；点好友下拉框里的人、留言的头像或名字：去看这个人的榜单
+  $('#friendsBtn').addEventListener('click', toggleFriendsMenu);
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-go-user]');
+    if (b && !b.disabled) goBoard(b.dataset.goUser);
+  });
+  // 浏览器的「返回 / 前进」：网址里的 ?u= 变了，换成对应的榜单
+  window.addEventListener('popstate', () => switchBoard());
 
   $('#authBtn').addEventListener('click', () => (state.me ? openAccount() : openAuth('login')));
   $('#search').addEventListener('input', onSearchInput);
@@ -1393,7 +1743,7 @@ function bindEvents() {
     if (!b) return;
     const act = b.dataset.act;
     if (act === 'home') {
-      // 在看别人的排行时，「主页」就是回到自己的
+      // 在看别人的榜单时，「主页」就是回到自己的
       if (viewingOther()) goMine();
       else { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
@@ -1408,6 +1758,13 @@ function bindEvents() {
     else if (act === 'export') exportBackup();
     else if (act === 'copylink') copyLink();
     else if (act === 'password') openPassword();
+    else if (act === 'avatar') $('#avatarInput').click();
+    else if (act === 'rename') startRename();
+    else if (act === 'rename-cancel') cancelRename();
+    else if (act === 'comment') startComment();
+    else if (act === 'comment-cancel') cancelComment();
+    else if (act === 'comment-edit') editComment(b.dataset.id);
+    else if (act === 'comment-delete') deleteComment(b);
   });
 
   // 弹窗：× 关闭、点背景关闭
@@ -1474,6 +1831,23 @@ function bindEvents() {
   $('#passwordForm').addEventListener('submit', submitPassword);
   $('#passwordForm').elements.next.addEventListener('input', checkNewPassword);
   $('#passwordForm').elements.next2.addEventListener('input', checkNewPassword);
+
+  // 账户：换头像、改昵称
+  $('#avatarInput').addEventListener('change', (e) => {
+    const [file] = e.target.files;
+    e.target.value = '';
+    changeAvatar(file);
+  });
+  $('#accountDialog').addEventListener('submit', (e) => { if (e.target.id === 'renameForm') saveNickname(e); });
+  $('#accountDialog').addEventListener('close', () => { renaming = false; });
+
+  // 留言框：发布 / 保存，打字时更新字数（重新画的时候字也不会丢）
+  $('#comments').addEventListener('submit', (e) => { if (e.target.id === 'commentForm') submitComment(e); });
+  $('#comments').addEventListener('input', (e) => {
+    if (!commentDraft || e.target.name !== 'body') return;
+    commentDraft.text = e.target.value;
+    $('#commentForm .count').textContent = `${e.target.value.length}/${MAX_COMMENT}`;
+  });
 
   // 回到页面时，如果超过 30 秒没刷新，就拿一次最新数据（另一个人可能刚改过）
   document.addEventListener('visibilitychange', () => {
