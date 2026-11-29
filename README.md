@@ -55,9 +55,11 @@ Switch with the buttons above the list; each browser remembers its own choice. T
 
 - There are two kinds of people: **users** (signed in) and **visitors** (not signed in).
 - An account is a **username** (letters and digits only, 3–20 characters, not case-sensitive) and a **password** (at least 6 characters). You sign in with the username. No email needed.
-- **Registration is closed by default**: the site only shows a sign-in form, because right now it's just the two of us. To open it, set `allowSignup: true` in `config.js` **and** turn on "Allow new users to sign up" in Supabase (Authentication → Sign In / Providers). Hiding the form alone doesn't stop sign-ups; the Supabase switch is what actually blocks them, so keep it off while registration is closed.
-- To add one account without opening registration: Supabase → **Authentication** → **Users** → **Add user**, with email `username@fromhang2la.app`, a password, and "Auto Confirm User" ticked. That username can sign in right away.
-- Every user has their own list. Visitors can see a list but can't change anything. Which list they see is set by `homeUser` in `config.js`.
+- **Registration is closed by default**: the site only shows a sign-in form, and you add every account yourself in Supabase (see "Adding friends" below). To open it, set `allowSignup: true` in `config.js` **and** turn on "Allow new users to sign up" in Supabase (Authentication → Sign In / Providers). Hiding the form alone doesn't stop sign-ups; the Supabase switch is what actually blocks them, so keep it off while registration is closed.
+- **Adding friends (registration stays closed)**: Supabase → **Authentication** → **Users** → **Add user** → **Create new user**, with email `username@fromhang2la.app` (letters and digits only, 3–20 characters), a starting password, and "Auto Confirm User" ticked. That username can sign in right away and automatically gets its own empty list. Send them the username and starting password privately; once signed in, they can switch to a password of their own under "账户" (Account) → "改密码" (Change password). If Supabase reports a Database error, the username probably has a character that isn't allowed, or it's already taken.
+- Every user has their own list, and that's what they see once signed in. Visitors can see a list but can't change anything. When visitors open the plain site address, they see the list of `homeUser` in `config.js`.
+- **Personal link**: the account sheet shows "我的链接" (My link), which is the site address plus `?u=username`. Tap "复制" (Copy) and send it to anyone: it opens your list. Only you and anyone bound to you can change it; everyone else can only look. When a signed-in user opens someone else's link, a bar at the top says "这是 xxx 的排行，只能看" (this is xxx's list, view only); "回到我的排行" (Back to my list) or "主页" (Home) in the bottom bar takes them back to their own. Signing in from someone else's link also lands on your own list.
+- **Changing your password**: "账户" (Account) → "改密码" (Change password). Enter your current password and the new one twice (at least 6 characters).
 - **Binding**: two bound users share one list. What either of them adds appears in both people's 待评 row, and either can rank it. If both rank at the same time, whoever taps "完成" later wins.
 - **Unbinding**: in the account sheet (bottom bar → "账户"), tap the underlined "已绑定 xxx，取消绑定". Both people keep a full copy of the list as it was, and from then on each has their own.
 - Binding is done once in the Supabase SQL Editor (see step 2 below); there's no button for it.
@@ -110,7 +112,7 @@ Open <http://localhost:5173>. It uses the same Supabase database as the live sit
 
 From then on, every `git push` updates the site automatically.
 
-> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=7` → `?v=8`), otherwise phone browsers may keep using the old cached copy.
+> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=8` → `?v=9`), otherwise phone browsers may keep using the old cached copy.
 
 > **When a change also needs new SQL**: run the SQL in Supabase first, then push the code. The new page doesn't work against the old database.
 
@@ -121,7 +123,7 @@ From then on, every `git push` updates the site automatically.
 
 ## Things to keep in mind
 
-- The site is publicly viewable: anyone with the URL can see the list, photos and details without signing in, so don't put anything too personal in them.
+- The site is publicly viewable: anyone with the URL can see the list, photos and details without signing in (every user's list opens with `?u=username`), so don't put anything too personal in them.
 - **Photo location is removed before upload.** Phone photos often record where they were taken (GPS), and photos on the site can be downloaded by anyone. JPG: the GPS data in EXIF is wiped and XMP / IPTC (which can also name a place) is blanked, without recompressing, so the pixels, orientation, colors and file size stay exactly the same. PNG: metadata and text chunks are removed. Other formats (HEIC, WebP…) are converted to JPG (at most 4096 px on the long side), which also makes HEIC viewable outside Safari.
 - Photos are stored at original size. The free Supabase plan includes 1 GB of storage, which is roughly a few hundred phone photos (about 40–50 restaurants if every one has all 7). Each photo also gets a small thumbnail for the list.
 - If a photo can't be opened by the browser (for example HEIC in Chrome), the page says so; pick a JPG or PNG instead.
@@ -134,7 +136,7 @@ From then on, every `git push` updates the site automatically.
 Behind the scenes, a username becomes an internal email like `username@fromhang2la.app`. If Supabase rejects that domain, add a line `accountEmailDomain: 'another-domain.com'` to `config.js`. Note: **after changing it, accounts registered earlier can no longer sign in**, so settle this before anyone registers.
 
 **Someone forgot their password**
-There's no email, so they can't reset it themselves. Reset it for them in the Supabase **SQL Editor** (with their username and the new password):
+There's no email, so they can't reset it themselves. (If they still know their current password, they can just use "账户" → "改密码".) Reset it for them in the Supabase **SQL Editor** (with their username and the new password); after signing in, they can change it again to one of their own with "改密码":
 
 ```sql
 update auth.users set encrypted_password = extensions.crypt('new_password', extensions.gen_salt('bf'))

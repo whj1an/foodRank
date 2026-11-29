@@ -150,6 +150,14 @@ textarea { resize: none; display: block; }
 #searchInfo:not(:empty) + #editBtn { margin-left: 0; }
 .edit-only { display: none !important; }
 .edit-tip { flex: 1; text-align: center; }
+/* 登录以后在看别人的排行：顶上一条提示 + 「回到我的排行」 */
+.viewing {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  margin: 2px 0 8px; padding: 9px 12px; font-size: 14px;
+  background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius);
+}
+.viewing b { overflow-wrap: anywhere; }
+.viewing .link { flex: none; font-size: 14px; }
 
 /* 排行榜：左边一列等级，右边 10 行。用 grid 摆，每一行占两个「半行」，
    这样夯拉样式里左边的色块可以从半行开始、到半行结束（分界线从夹在中间的那一行正中间穿过） */
@@ -377,8 +385,13 @@ dialog.viewer::backdrop { background: #000; }
 .acct-stats .big { font-size: 30px; font-weight: 800; line-height: 1.1; }
 .acct-stats .rows { margin-top: 8px; display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 14px; color: var(--muted); }
 .acct-stats .rows b { color: var(--text); font-weight: 600; text-align: right; }
+/* 我的链接：整段一点就能全选，方便手动复制 */
+.acct-link { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; padding: 12px 14px; background: var(--board); border-radius: var(--radius); }
+.acct-link-main { flex: 1; min-width: 0; }
+.acct-link .url { margin-top: 2px; font-size: 13px; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
+.acct-link button { flex: none; }
 .acct-actions { display: flex; gap: 8px; }
-.acct-actions button { flex: 1; }
+.acct-actions button { flex: 1; padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 .acct-foot { margin-top: 20px; text-align: center; font-size: 13px; color: var(--muted); }
 
 /* 没配置 */
@@ -413,11 +426,13 @@ body.editing .fab { display: none !important; }
   .fab:hover { filter: brightness(.9); }
 }
 
+/* 提示条是 popover（显示在弹窗上面），先清掉浏览器给 popover 的默认位置和边框 */
 .toast {
-  position: fixed; left: 50%; bottom: calc(var(--tabbar) + var(--safe-b) + 14px); z-index: 2000;
+  position: fixed; inset: auto; margin: 0; border: 0; overflow: visible;
+  left: 50%; bottom: calc(var(--tabbar) + var(--safe-b) + 14px); z-index: 2000;
   transform: translateX(-50%); max-width: calc(100vw - 32px); width: max-content;
   background: var(--primary); color: var(--primary-text); padding: 10px 16px; border-radius: 10px;
-  font-size: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+  font-size: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); pointer-events: none;
 }
 .toast.err { background: var(--danger); color: #1a0505; }
 body.editing .toast { bottom: calc(var(--tile) + 70px + var(--safe-b)); }

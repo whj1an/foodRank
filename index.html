@@ -16,7 +16,7 @@
   <link rel="icon" type="image/png" href="icons/favicon-32.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js 以后，把 ?v= 后面的数字加 1，浏览器就不会用旧缓存 -->
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -54,6 +54,12 @@
     </div>
 
     <main class="wrap">
+      <!-- 登录以后打开了别人的链接（?u=用户名）：提示在看谁的排行，一键回到自己的 -->
+      <div class="viewing view-only" id="viewingBar" hidden>
+        <span>这是 <b id="viewingName"></b> 的排行，只能看</span>
+        <button type="button" class="link" data-act="mine">回到我的排行</button>
+      </div>
+
       <!-- 排序列表上方：阅览模式是「样式切换 + 编辑」，编辑模式是「完成 + 提示 + 取消」 -->
       <div class="list-head" id="listHead">
         <div class="view-only seg" id="styleSeg" role="radiogroup" aria-label="评级样式">
@@ -172,10 +178,40 @@
     <div id="accountBody"></div>
   </dialog>
 
-  <div id="toast" class="toast" role="status" hidden></div>
+  <!-- 改密码（账户里点开） -->
+  <dialog id="passwordDialog" class="sheet" aria-labelledby="pwTitle">
+    <form id="passwordForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="pwTitle">改密码</h2>
+        <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+      </div>
+      <!-- 看不见，只是让浏览器知道改的是哪个账号的密码 -->
+      <input name="username" autocomplete="username" readonly hidden>
+      <label class="field">
+        <span class="field-title">现在的密码</span>
+        <input name="current" type="password" autocomplete="current-password">
+      </label>
+      <label class="field">
+        <span class="field-title">新密码<span class="muted small">（至少 6 位）</span></span>
+        <input name="next" type="password" minlength="6" autocomplete="new-password">
+      </label>
+      <label class="field">
+        <span class="field-title">再输入一次新密码</span>
+        <input name="next2" type="password" minlength="6" autocomplete="new-password">
+        <span class="field-msg" data-for="next2" aria-live="polite"></span>
+      </label>
+      <p id="pwMsg" class="small field-msg err" aria-live="polite"></p>
+      <div class="sheet-foot">
+        <button class="primary block" type="submit" id="pwSubmit">保存新密码</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 提示条：popover 让它显示在打开着的弹窗上面 -->
+  <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="config.js?v=7"></script>
-  <script src="app.js?v=7"></script>
+  <script src="config.js?v=8"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

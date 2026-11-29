@@ -66,6 +66,7 @@ let region = REGIONS[lsGet(REGION_KEY)] ? lsGet(REGION_KEY) : 'ottawa';
 let editing = null; // 编辑模式：{ ids: [...], pending: Map(id → 等级或 null) }
 let detailId = null;
 let authMode = 'login';
+let afterLogin = false; // 刚在网页上点了「登录」：登进去以后先看自己的排行（就算是从别人的链接点进来的）
 let form = null; // 添加 / 编辑弹窗：{ id, photos: [...], removed: [...] }
 let drag = null;
 let detailCarousel = null; // 细节弹窗里的图片轮播（看完大图回来，停在同一张）
@@ -106,8 +107,18 @@ function toast(msg, isError = false) {
   t.textContent = msg;
   t.classList.toggle('err', isError);
   t.hidden = false;
+  // 放到页面最上层（popover），这样打开着的弹窗也挡不住它；不支持的老浏览器就照旧
+  if (t.showPopover) {
+    try {
+      if (t.matches(':popover-open')) t.hidePopover();
+      t.showPopover();
+    } catch { /* 不支持 */ }
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), isError ? 6000 : 2400);
+  toastTimer = setTimeout(() => {
+    t.hidden = true;
+    try { if (t.hidePopover && t.matches(':popover-open')) t.hidePopover(); } catch { /* 不支持 */ }
+  }, isError ? 6000 : 2400);
 }
 
 function errMsg(e) {
@@ -117,6 +128,9 @@ function errMsg(e) {
   if (/Email not confirmed/i.test(m)) return '这个网站还开着「邮箱确认」，请在 Supabase 里关掉 Confirm email';
   if (/email.*invalid|invalid.*email/i.test(m)) return '注册失败：Supabase 不接受内部邮箱格式，请看 README 的「常见问题」';
   if (/Password should be at least/i.test(m)) return '密码至少 6 位';
+  if (/different from the old password/i.test(m)) return '新密码和现在的一样';
+  if (/easy to guess|Password should contain|weak password/i.test(m)) return '这个密码太简单了，换一个复杂点的';
+  if (/reauthentication/i.test(m)) return '为了安全，请先退出再重新登录，然后再改密码';
   if (/Signups not allowed|signup.*disabled/i.test(m)) return '现在不开放注册';
   if (/rate limit/i.test(m)) return '操作太频繁了，请过一会儿再试';
   if (/exceeded the maximum allowed size|Payload too large/i.test(m)) return `图片太大了，每张最多 ${MAX_FILE_MB} MB`;
@@ -146,6 +160,9 @@ const byId = (id) => state.restaurants.find((r) => r.id === id);
 const nameOf = (id) => state.profiles.find((p) => p.id === id)?.username || '某人';
 const isMember = () => !!state.me && state.me.board_id === state.boardId;
 const boardMembers = () => state.profiles.filter((p) => p.board_id === state.boardId).sort(byCreated);
+const owners = () => boardMembers().map((p) => p.username).join(' & '); // 「xxr & whj」
+// 登录了，但现在看的是别人的排行（打开了别人的链接）：只能看
+const viewingOther = () => !!state.me && !!state.boardId && !isMember();
 const partners = () => (state.me ? state.profiles.filter((p) => p.board_id === state.me.board_id && p.id !== state.me.id) : []);
 const inRegion = () => state.restaurants.filter((r) => r.region === region);
 // 排好的：同一批（同一次「完成」）的按添加时间从左往右，新的一批放在旧的前面
@@ -160,6 +177,17 @@ const editItems = (level) => editing.ids
 
 const photoUrl = (path) => (path ? sb.storage.from(BUCKET).getPublicUrl(path).data.publicUrl : '');
 const coverOf = (r) => (r.photos && r.photos[0] ? photoUrl(r.photos[0].thumb || r.photos[0].src) : '');
+
+/* ---------- 个人链接：网址后面加 ?u=用户名，打开就是这个人的排行 ---------- */
+const linkUser = () => (new URLSearchParams(location.search).get('u') || '').trim().toLowerCase();
+const myLink = () => `${location.origin}${location.pathname}?u=${encodeURIComponent(state.me.username)}`;
+// 把网址里的 ?u= 去掉（不刷新页面）
+function dropLinkUser() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has('u')) return;
+  url.searchParams.delete('u');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+}
 
 /* ---------- 启动 ---------- */
 function configProblem() {
@@ -198,21 +226,28 @@ async function onSession(session) {
   // 登录状态没变（比如只是 token 刷新）就不用重新加载
   if (state.loaded && (state.user?.id ?? null) === (user?.id ?? null)) return;
   if (editing) exitEdit();
+  if (user && afterLogin) { afterLogin = false; dropLinkUser(); }
   state.user = user; // null = 访客，只能看
   await loadAll();
 }
 
+// 显示哪份排行：网址里有 ?u=用户名 就看这个人的；没有的话，登录了看自己的，访客看 homeUser 的
+let loadSeq = 0;
 async function loadAll() {
+  const seq = ++loadSeq; // 几次加载撞在一起时（比如刚好在切换排行），只用最后一次的结果
   try {
-    state.profiles = await must(sb.from('profiles').select('id, username, board_id, created_at'));
-    state.me = state.user ? state.profiles.find((p) => p.id === state.user.id) || null : null;
-    if (state.user && !state.me) toast('没找到你的用户资料，请确认已经运行了最新的 schema.sql', true);
-    state.boardId = state.me ? state.me.board_id : await homeBoard();
-    state.restaurants = state.boardId
-      ? await must(sb.from('restaurants').select('*').eq('board_id', state.boardId))
-      : [];
-    state.loadError = null;
+    const profiles = await must(sb.from('profiles').select('id, username, board_id, created_at'));
+    const me = state.user ? profiles.find((p) => p.id === state.user.id) || null : null;
+    const wanted = linkUser();
+    const linked = wanted ? profiles.find((p) => p.username === wanted) || null : null;
+    const boardId = linked ? linked.board_id : me ? me.board_id : await homeBoard(profiles);
+    const restaurants = boardId ? await must(sb.from('restaurants').select('*').eq('board_id', boardId)) : [];
+    if (seq !== loadSeq) return;
+    if (state.user && !me) toast('没找到你的用户资料，请确认已经运行了最新的 schema.sql', true);
+    if (wanted && !linked) { dropLinkUser(); toast(`没有找到用户「${wanted.slice(0, 20)}」`, true); }
+    Object.assign(state, { profiles, me, boardId, restaurants, loadError: null });
   } catch (e) {
+    if (seq !== loadSeq) return;
     console.error(e);
     state.loadError = errMsg(e);
   }
@@ -222,14 +257,14 @@ async function loadAll() {
 }
 
 // 访客看谁的榜：config.js 里的 homeUser；没填就看餐厅最多的那个库
-async function homeBoard() {
-  const home = cfg.homeUser && state.profiles.find((p) => p.username === String(cfg.homeUser).toLowerCase());
+async function homeBoard(profiles) {
+  const home = cfg.homeUser && profiles.find((p) => p.username === String(cfg.homeUser).toLowerCase());
   if (home) return home.board_id;
   const rows = await must(sb.from('restaurants').select('board_id'));
   const count = {};
   rows.forEach((r) => { count[r.board_id] = (count[r.board_id] || 0) + 1; });
   const best = Object.keys(count).sort((a, b) => count[b] - count[a])[0];
-  return best || [...state.profiles].sort(byCreated)[0]?.board_id || null;
+  return best || [...profiles].sort(byCreated)[0]?.board_id || null;
 }
 
 /* ---------- 渲染 ---------- */
@@ -240,6 +275,7 @@ function renderAll() {
     if (byId(detailId)) renderDetail(); else closeSheet($('#detailDialog'));
   }
   if ($('#accountDialog').open) state.me ? renderAccount() : closeSheet($('#accountDialog'));
+  if ($('#passwordDialog').open && !state.me) closeSheet($('#passwordDialog'));
 }
 
 function renderChrome() {
@@ -248,6 +284,8 @@ function renderChrome() {
   $$('#styleSeg [data-style]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.style === ratingStyle)));
   $('#authBtn').textContent = state.me ? state.me.username : (ALLOW_SIGNUP ? '登录 / 注册' : '登录');
   $('#editBtn').hidden = !isMember();
+  $('#viewingBar').hidden = !viewingOther();
+  $('#viewingName').textContent = viewingOther() ? owners() : '';
 }
 
 function chip(r, hit = false) {
@@ -321,8 +359,8 @@ function renderBoard() {
   const hits = q ? inRegion().filter((r) => matches(r, q)).length : 0;
   $('#searchInfo').textContent = q ? (hits ? `找到 ${hits} 家` : '没找到相关的餐厅') : '';
   const ranked = inRegion().filter((r) => r.level != null).length;
-  const owners = boardMembers().map((p) => p.username).join(' & ');
-  $('#stats').textContent = `${owners ? `${owners} 的排行 · ` : ''}${REGIONS[region]} · 已排 ${ranked} 家 · 待评 ${poolItems().length} 家`;
+  const who = owners();
+  $('#stats').textContent = `${who ? `${who} 的排行 · ` : ''}${REGIONS[region]} · 已排 ${ranked} 家 · 待评 ${poolItems().length} 家`;
 }
 
 function onSearchInput() {
@@ -537,7 +575,7 @@ function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}
 /* ---------- 添加 / 编辑餐厅 ---------- */
 function openEditor(r = null) {
   if (!state.me) return openAuth('login', '登录后才能添加餐厅');
-  if (!isMember()) return toast('只能改自己库里的餐厅', true);
+  if (!isMember()) return toast(`这是 ${owners()} 的排行，回到自己的排行才能添加`, true);
   form = {
     id: r?.id || null,
     photos: (r?.photos || []).map((p) => ({ kind: 'old', src: p.src, thumb: p.thumb, preview: photoUrl(p.thumb || p.src) })),
@@ -1098,16 +1136,19 @@ async function submitAuth(e) {
     try {
       if (authMode === 'signup') {
         if (await usernameTaken(username)) { msg.textContent = '这个用户名已经有人用了，换一个吧'; return; }
+        afterLogin = true;
         const data = await must(sb.auth.signUp({ email: emailOf(username), password, options: { data: { username } } }));
-        if (!data.session) { msg.textContent = '注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email'; return; }
+        if (!data.session) { afterLogin = false; msg.textContent = '注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email'; return; }
         toast(`注册成功，欢迎 ${username}`);
       } else {
+        afterLogin = true;
         await must(sb.auth.signInWithPassword({ email: emailOf(username), password }));
         toast(`欢迎回来，${username}`);
       }
       f.reset();
       closeSheet($('#authDialog'));
     } catch (err) {
+      afterLogin = false;
       msg.textContent = errMsg(err);
     }
   });
@@ -1140,13 +1181,95 @@ function renderAccount() {
       <div class="muted small">一共添加过的评价</div>
       <div class="rows">${perRegion}<span>我排过的</span><b>${rankedByMe}</b></div>
     </div>
+    <div class="acct-link">
+      <div class="acct-link-main">
+        <p class="muted small">我的链接：发给别人，打开就是${others.length ? '你们' : '你'}的排行（只能看）</p>
+        <p class="url" id="myLink">${esc(myLink())}</p>
+      </div>
+      <button type="button" class="ghost small-btn" data-act="copylink">复制</button>
+    </div>
     <div class="acct-actions">
+      <button type="button" class="ghost" data-act="password">改密码</button>
       <button type="button" class="ghost" data-act="export">导出备份</button>
       <button type="button" data-act="logout">退出登录</button>
     </div>
     <p class="acct-foot">${others.length
       ? `<button type="button" class="link" data-act="unbind">已绑定 ${esc(others.map((p) => p.username).join('、'))}，取消绑定</button>`
       : '没有和其他人绑定'}</p>`;
+}
+
+// 复制「我的链接」。有些 App 里的浏览器不让网页直接复制，那就把链接选中，让人自己长按复制
+async function copyLink() {
+  if (!state.me) return;
+  try {
+    await navigator.clipboard.writeText(myLink());
+    return toast('链接复制好了，发给朋友吧');
+  } catch { /* 换个办法 */ }
+  const range = document.createRange();
+  range.selectNodeContents($('#myLink'));
+  const sel = getSelection();
+  sel.removeAllRanges();
+  sel.addRange(range);
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch { /* 不支持 */ }
+  toast(copied ? '链接复制好了，发给朋友吧' : '没能自动复制，链接已经选中，长按复制一下', !copied);
+}
+
+// 看完别人的排行，回到自己的
+async function goMine() {
+  closeAllSheets();
+  dropLinkUser();
+  await loadAll();
+  window.scrollTo({ top: 0 });
+}
+
+/* ---------- 改密码 ---------- */
+function openPassword() {
+  if (!state.me) return openAuth('login');
+  closeAllSheets();
+  const f = $('#passwordForm');
+  f.reset();
+  f.elements.username.value = state.me.username; // 让浏览器记住的密码跟着更新
+  $('#pwMsg').textContent = '';
+  checkNewPassword();
+  openSheet($('#passwordDialog'));
+}
+
+function checkNewPassword() {
+  const f = $('#passwordForm');
+  const el = $('#passwordForm .field-msg[data-for="next2"]');
+  const typed = !!f.elements.next2.value;
+  const same = f.elements.next.value === f.elements.next2.value;
+  el.textContent = typed ? (same ? '两次输入一致' : '两次输入的新密码不一样') : '';
+  el.classList.toggle('ok', typed && same);
+  el.classList.toggle('err', typed && !same);
+}
+
+async function submitPassword(e) {
+  e.preventDefault();
+  const f = $('#passwordForm');
+  const current = f.elements.current.value;
+  const next = f.elements.next.value;
+  const msg = $('#pwMsg');
+  msg.textContent = '';
+  if (!current) { msg.textContent = '先输入现在的密码'; return; }
+  if (next.length < 6) { msg.textContent = '新密码至少 6 位'; return; }
+  if (next !== f.elements.next2.value) { msg.textContent = '两次输入的新密码不一样'; return; }
+  if (next === current) { msg.textContent = '新密码和现在的一样'; return; }
+  await busy($('#pwSubmit'), async () => {
+    try {
+      if (!state.user) { closeSheet($('#passwordDialog')); return openAuth('login'); }
+      // 先用现在的密码登录一次：确认是本人，也满足 Supabase「刚登录过才能改密码」的设置
+      const { error } = await sb.auth.signInWithPassword({ email: state.user.email, password: current });
+      if (error) { msg.textContent = /Invalid login credentials/i.test(error.message) ? '现在的密码不对' : errMsg(error); return; }
+      await must(sb.auth.updateUser({ password: next }));
+      f.reset();
+      closeSheet($('#passwordDialog'));
+      toast('密码改好了，下次用新密码登录');
+    } catch (err) {
+      msg.textContent = errMsg(err);
+    }
+  });
 }
 
 async function unbind(btn) {
@@ -1269,7 +1392,12 @@ function bindEvents() {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const act = b.dataset.act;
-    if (act === 'home') { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    if (act === 'home') {
+      // 在看别人的排行时，「主页」就是回到自己的
+      if (viewingOther()) goMine();
+      else { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+    }
+    else if (act === 'mine') goMine();
     else if (act === 'add') openEditor();
     else if (act === 'account') openAccount();
     else if (act === 'edit') { const r = byId(detailId); closeSheet($('#detailDialog')); openEditor(r); }
@@ -1278,6 +1406,8 @@ function bindEvents() {
     else if (act === 'logout') { closeAllSheets(); sb.auth.signOut().then(() => toast('已退出')); }
     else if (act === 'unbind') unbind(b);
     else if (act === 'export') exportBackup();
+    else if (act === 'copylink') copyLink();
+    else if (act === 'password') openPassword();
   });
 
   // 弹窗：× 关闭、点背景关闭
@@ -1339,6 +1469,11 @@ function bindEvents() {
   $('#authForm').elements.password.addEventListener('input', checkPasswordMatch);
   $('#authForm').elements.password2.addEventListener('input', checkPasswordMatch);
   $('#authForm').addEventListener('submit', submitAuth);
+
+  // 改密码
+  $('#passwordForm').addEventListener('submit', submitPassword);
+  $('#passwordForm').elements.next.addEventListener('input', checkNewPassword);
+  $('#passwordForm').elements.next2.addEventListener('input', checkNewPassword);
 
   // 回到页面时，如果超过 30 秒没刷新，就拿一次最新数据（另一个人可能刚改过）
   document.addEventListener('visibilitychange', () => {
