@@ -3,10 +3,12 @@
 /* =====================================================================
    锐评 · 前端逻辑
    数据在 Supabase：
-     boards（库）/ profiles（用户，每人属于一个库）/ restaurants（餐厅，属于某个库和地区）
+     boards（库）/ profiles（用户，每人属于一个库）/ lists（库里的一份份榜单：Ottawa、Toronto、奶茶……）
+     restaurants（标签，属于某个库的某份榜单）/ votes（投票）/ comments（留言和回复）
+     board_members（封闭库的成员：比如「世间万物」只有成员看得到、能编辑）
      图片在 Storage 的 photos 桶里（库 id/随机名.jpg，外加一张 .thumb.jpg 缩略图）
-   绑定的两个人共用一个库：一个人加的餐厅，另一个人的待评区里也有。
-   每家餐厅只有一个等级（1–10，null = 待评），网页上可以切换「夯拉 / 字母 / 数字」三种显示样式。
+   绑定的两个人共用一个库：一个人加的东西，另一个人的待评区里也有。
+   每个标签只有一个等级（1–10，null = 待评），网页上可以切换「夯拉 / 字母 / 数字」三种显示样式。
    ===================================================================== */
 
 const cfg = window.FOODRANK_CONFIG || {};
@@ -42,9 +44,9 @@ function tierSpan(level) {
 }
 const STYLES = ['tier', 'letter', 'number'];
 
-const REGIONS = { ottawa: 'Ottawa', toronto: 'Toronto' };
 const STYLE_KEY = 'ruiping.ratingStyle';
-const REGION_KEY = 'ruiping.region';
+const LIST_KEY = 'ruiping.lists'; // 每个库上次看的是哪份榜单：{ 库 id: 榜单 id }
+const OLD_REGION_KEY = 'ruiping.region'; // 旧版存的地区（ottawa / toronto）：第一次打开新版时选同名的那份
 
 const USERNAME_RE = /^[a-z0-9]{3,20}$/;
 // Supabase 登录必须用邮箱，所以把「用户名」转成一个内部邮箱（不会真的发邮件）
@@ -56,13 +58,22 @@ const BUCKET = 'photos';
 const MAX_PHOTOS = 7; // 数据库里也限制了最多 7 张（schema.sql 的 restaurants_photos_check）
 const MAX_DETAIL = 120;
 const MAX_FILE_MB = 20;
+// 图片：长边超过 2048 像素的缩到 2048（手机、电脑上看都够清楚），存成 JPG，一张几百 KB：传得快，看大图也顺。
+// 本来就不大的 JPG / PNG（长边不超过 2048、不超过 1.5 MB）不重新压缩，只抹掉里面的位置信息
+const PHOTO_PX = 2048;
+const PHOTO_QUALITY = 0.85;
+const KEEP_BYTES = 1.5 * 1024 * 1024;
+const GIF_BYTES = 8 * 1024 * 1024; // 不超过 8 MB 的动图原样上传（还会动）；更大的只留第一帧
 const THUMB_PX = 360;
+const UPLOADS_AT_ONCE = 2; // 同时传几张
 const AVATAR_BUCKET = 'avatars';
 const AVATAR_PX = 256; // 头像裁成 256×256 的 JPG：手机高清屏上也清楚，文件只有几十 KB
 const MAX_NICK = 20;
+const MAX_LIST = 20;
 const MAX_COMMENT = 120;
-const UPGRADE_HINT = '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-friends.sql';
-// 添加餐厅时「名称」框里的灰色提示字，每次随机一句
+const FRIENDS_HINT = '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-friends.sql';
+const LISTS_HINT = '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-lists.sql';
+// 添加时「名称」框里的灰色提示字，每次随机一句
 const NAME_HINTS = ['到此一游', '好吃么', '今天吃什么了', '饿！！！！', '饭！！！！', '请不要往排行榜里投毒',
   '我靠好饿', '你们今天想恶评点什么？', '好言难劝饿死鬼', ':P', '吃饱了？'];
 // 「锐评锐评」留言框里的灰色提示字，每次随机一句
@@ -71,24 +82,33 @@ const COMMENT_HINTS = ['野榜', '锐评你的锐评', '到此一游', '吃这�
 /* ---------- 状态 ---------- */
 let sb = null;
 const state = {
-  user: null, me: null, profiles: [], boardId: null, restaurants: [],
-  myRestaurants: [], // 自己那份榜单的餐厅（在看别人的榜单时，账户里的统计和导出备份用这个）
-  comments: [], commentsError: null, // 当前这份榜单下面的留言
+  user: null, me: null,
+  profiles: [], boards: [], members: [], lists: [], // 看得到的所有用户、库、封闭库的成员、榜单
+  boardId: null, restaurants: [], // 正在看的库和它里面的标签
+  myRestaurants: [], // 自己那个库的标签（在看别人的榜单时，账户里的统计、设置、导出备份用这个）
+  myVotes: new Map(), // 自己投过的票：标签 id → 1 / -1
+  comments: [], commentsError: null, // 当前这份榜单下面的留言（包括回复）
   loaded: false, loadedAt: 0, loadError: null,
 };
 let ratingStyle = STYLES.includes(lsGet(STYLE_KEY)) ? lsGet(STYLE_KEY) : 'tier';
-let region = REGIONS[lsGet(REGION_KEY)] ? lsGet(REGION_KEY) : 'ottawa';
+let listId = null; // 正在看的榜单
+let wantListName = null; // 自己选的那份榜单的名字：换到别人的库时先找同名的（从我的 Toronto 去看朋友的 Toronto）
 let editing = null; // 编辑模式：{ ids: [...], pending: Map(id → 等级或 null) }
 let detailId = null;
 let authMode = 'login';
 let afterLogin = false; // 刚在网页上点了「登录」：登进去以后先看自己的排行（就算是从别人的链接点进来的）
-let form = null; // 添加 / 编辑弹窗：{ id, photos: [...], removed: [...] }
-let drag = null;
+let form = null; // 添加 / 编辑弹窗：{ id, boardId, listId, photos: [...], removed: [...], saved }
+let drag = null; // 编辑模式里拖标签
+let photoDrag = null; // 添加页里长按拖图片排序
 let detailCarousel = null; // 细节弹窗里的图片轮播（看完大图回来，停在同一张）
 let viewerCarousel = null; // 全屏看大图的轮播
 let renaming = false; // 账户里正在改昵称
 let profileId = null; // 正在看谁的统计（点榜单标题旁边的头像）
-let commentDraft = null; // 正在写 / 改的留言：{ id: 改哪条（新写的是 null）, text, hint: 灰色提示字 }
+let commentDraft = null; // 正在写的留言：{ mode: 'new' 留言 | 'reply' 回复 | 'edit' 改, id, parentId, text, hint }
+let commentFocus = null; // 换到另一份榜单以后，要滚到哪条留言（设置 → 管理评论 → 去看看）
+let settingsView = 'main'; // 设置里在看哪一页：main / lists（编辑榜单）/ comments（管理评论）
+let settingsData = null; // 管理评论：{ loading, error, mine: [...], all: [...], selected: Set, editingId, editText }
+let listEditing = null; // 编辑榜单里正在改名的那份：{ id, text }
 
 /* ---------- 工具 ---------- */
 const $ = (s, root = document) => root.querySelector(s);
@@ -98,7 +118,34 @@ const cssUrl = (u) => `url("${String(u).replace(/["\\\n\r]/g, (c) => encodeURICo
 const today = () => new Date().toLocaleDateString('en-CA');
 const emailOf = (username) => `${username}@${EMAIL_DOMAIN}`;
 const byCreated = (a, b) => (a.created_at || '').localeCompare(b.created_at || '');
+const newestFirst = (a, b) => (b.created_at || '').localeCompare(a.created_at || '');
+const byListOrder = (a, b) => byCreated(a, b) || a.name.localeCompare(b.name);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 等浏览器把刚改的画出来再接着干活（页面藏在后台时 requestAnimationFrame 不跑，所以也设一个时间）
+const nextFrame = () => new Promise((resolve) => {
+  let done = false;
+  const go = () => { if (!done) { done = true; resolve(); } };
+  requestAnimationFrame(() => setTimeout(go, 0));
+  setTimeout(go, 60);
+});
+// 把同一帧里的多次刷新合成一次（上传进度一秒能来几十次）
+const soonFns = new Set();
+let soonQueued = false;
+function soon(fn) {
+  soonFns.add(fn);
+  if (soonQueued) return;
+  soonQueued = true;
+  const run = () => {
+    if (!soonQueued) return;
+    soonQueued = false;
+    const fns = [...soonFns];
+    soonFns.clear();
+    fns.forEach((f) => f());
+  };
+  requestAnimationFrame(run);
+  setTimeout(run, 120);
+}
 // 「11月29日」；不是今年的加上年份
 function shortDate(iso) {
   const d = new Date(iso);
@@ -106,28 +153,36 @@ function shortDate(iso) {
   const md = `${d.getMonth() + 1}月${d.getDate()}日`;
   return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}年${md}`;
 }
+// 留言改过内容（数据库只在内容变了的时候更新 updated_at）
+const isEdited = (c) => Date.parse(c.updated_at) - Date.parse(c.created_at) > 1000;
 
 /* ---------- 动画 ----------
    统一用「起步快、收尾慢慢停下」的曲线，看起来比匀速的自然；手机设置里打开了「减少动态效果」的就不放 */
 const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)';
 const reduceMotion = () => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-// 让一组元素轻轻浮上来：从下面一点点、透明，到原位。stagger = 一个接一个的间隔（总共最多 maxDelay 毫秒）
-function animateIn(els, { y = 8, scale = 1, duration = 380, stagger = 0, maxDelay = 260 } = {}) {
+// 让一组元素轻轻浮上来：从旁边一点点、透明，到原位。stagger = 一个接一个的间隔（总共最多 maxDelay 毫秒）
+function animateIn(els, { x = 0, y = 8, scale = 1, duration = 380, stagger = 0, maxDelay = 260 } = {}) {
   if (reduceMotion() || !Element.prototype.animate) return;
   const list = [...els].filter(Boolean);
   const step = list.length > 1 ? Math.min(stagger, maxDelay / (list.length - 1)) : 0;
   list.forEach((el, i) => el.animate(
-    [{ opacity: 0, transform: `translateY(${y}px) scale(${scale})` }, { opacity: 1, transform: 'none' }],
+    [{ opacity: 0, transform: `translate(${x}px, ${y}px) scale(${scale})` }, { opacity: 1, transform: 'none' }],
     { duration, delay: i * step, easing: EASE_OUT, fill: 'backwards' },
   ));
 }
 
-// 换榜单 / 换地区 / 进出编辑 / 第一次打开：标签一个接一个冒出来，下面几块跟着浮上来
+// 换榜单 / 进出编辑 / 第一次打开：标签一个接一个冒出来，下面几块跟着浮上来
 function animateBoard() {
   animateIn([$('#ownerBar'), $('#listHead')].filter((el) => !el.hidden), { y: 6, duration: 320 });
   animateIn($$('#board .chip, #pool .chip'), { y: 6, scale: 0.92, duration: 420, stagger: 18 });
   animateIn([$('#pool'), $('#stats'), $('#comments')].filter((el) => !el.hidden), { y: 10, stagger: 50 });
+}
+
+// 数字变了：轻轻弹一下
+function bump(el) {
+  if (!el || reduceMotion() || !el.animate) return;
+  el.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(.92)' }, { transform: 'none' }], { duration: 360, easing: EASE_OUT });
 }
 
 function lsGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
@@ -182,10 +237,14 @@ function toast(msg, isError = false) {
 
 function errMsg(e) {
   const m = (e && (e.message || e.error_description || e.error)) || String(e);
-  // 网页是新的、数据库还没跑 upgrade-friends.sql
-  if (/(nickname|avatar|comments).*(does not exist|schema cache)/i.test(m)) return UPGRADE_HINT;
-  if (/comments_board_id_author_id_key/i.test(m)) return '你已经锐评过这份榜单了，可以改原来那条';
+  // 网页是新的、数据库还没跑 upgrade-lists.sql / upgrade-friends.sql
+  if (/\b(lists|board_members|votes|list_id|score|parent_id)\b.*(does not exist|schema cache)|schema cache.*\b(lists|board_members|votes)\b|public\.vote\b/i.test(m)) return LISTS_HINT;
+  if (/(nickname|avatar|comments).*(does not exist|schema cache)/i.test(m)) return FRIENDS_HINT;
+  if (/comments_parent_fk/i.test(m)) return '评论已消失';
   if (/comments_body_check/i.test(m)) return `留言最多 ${MAX_COMMENT} 个字，也不能是空白`;
+  if (/lists_board_name_key/i.test(m)) return '已经有一份叫这个名字的榜单了';
+  if (/lists_name_check/i.test(m)) return `榜单的名字最多 ${MAX_LIST} 个字，也不能是空白`;
+  if (/restaurants_list_fk/i.test(m)) return '这份榜单刚被删掉了，刷新一下再试';
   if (/profiles_nickname_check/i.test(m)) return `昵称最多 ${MAX_NICK} 个字，也不能是空白`;
   if (/Invalid login credentials/i.test(m)) return '用户名或密码不对';
   if (/already registered|already exists|profiles_username_key|Database error saving new user/i.test(m)) return '这个用户名已经被注册了，换一个吧';
@@ -202,7 +261,7 @@ function errMsg(e) {
   if (/restaurants_photos_check/i.test(m)) return '图片数量超过了数据库的上限（是不是还没在 Supabase 运行 supabase/upgrade-photos-7.sql？）';
   if (/Bucket not found/i.test(m)) return '还没有建图片存储，请按 README 运行 schema.sql';
   if (/row-level security|permission denied/i.test(m)) return '没有权限做这个操作';
-  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return '网络连接失败，请检查网络';
+  if (/Failed to fetch|NetworkError|Load failed|网络/i.test(m)) return '网络连接失败，请检查网络';
   return m;
 }
 
@@ -222,32 +281,51 @@ async function busy(btn, fn) {
 /* ---------- 派生数据 ---------- */
 const byId = (id) => state.restaurants.find((r) => r.id === id);
 const profileOf = (id) => state.profiles.find((p) => p.id === id) || null;
-// 网页上显示的名字：有昵称用昵称，没有就用用户名（登录、链接里还是用户名）
+// 网页上显示的名字：有昵称用昵称，没有就用用户名（登录、链接里还是用用户名）
 const displayName = (p) => (p ? p.nickname || p.username : '某人');
 const nameOf = (id) => displayName(profileOf(id));
 const usernameOf = (id) => profileOf(id)?.username || '某人';
-const isMember = () => !!state.me && state.me.board_id === state.boardId;
-const boardMembers = () => state.profiles.filter((p) => p.board_id === state.boardId).sort(byCreated);
-const owners = () => boardMembers().map(displayName).join(' & '); // 「xxr & whj」
-// 登录了，但现在看的是别人的榜单（别人的链接、好友下拉框）：只能看
-const viewingOther = () => !!state.me && !!state.boardId && !isMember();
-// 所有人的榜单（绑定的人共用一份），按最早注册的人排
+const boardOf = (id = state.boardId) => state.boards.find((b) => b.id === id) || null;
+const isClosed = (id = state.boardId) => !!boardOf(id)?.closed; // 封闭的库（世间万物）
+// 一个库里的人：普通的库是用这个库的人（绑定的两个人），封闭的库是成员
+function membersOf(id = state.boardId) {
+  if (isClosed(id)) {
+    return state.members.filter((m) => m.board_id === id).map((m) => profileOf(m.user_id)).filter(Boolean).sort(byCreated);
+  }
+  return state.profiles.filter((p) => p.board_id === id).sort(byCreated);
+}
+// 库的名字：封闭的库有自己的名字；普通的库是主人的名字，比如「xxr & whj」
+const boardTitle = (id = state.boardId) => (isClosed(id) ? boardOf(id).name : membersOf(id).map(displayName).join(' & '));
+const owners = () => boardTitle();
+const isOwn = () => !!state.me && state.me.board_id === state.boardId; // 在看自己的库
+const isMemberOf = (id) => !!state.me && state.members.some((m) => m.board_id === id && m.user_id === state.me.id);
+// 能不能改正在看的库：自己的，或者自己是成员的封闭库
+const canEdit = () => isOwn() || (isClosed() && isMemberOf(state.boardId));
+// 登录了，但现在看的不是自己的库（别人的链接、好友下拉框、世间万物）
+const viewingOther = () => !!state.me && !!state.boardId && !isOwn();
+// 能不能投票：只能给别人的榜单投（访客也显示按钮，点了先登录）
+const canVote = () => !!state.boardId && !isClosed() && !canEdit();
+const partners = () => (state.me ? state.profiles.filter((p) => p.board_id === state.me.board_id && p.id !== state.me.id) : []);
+// 好友下拉框里的所有库：每个人（绑定的人共用一个）的库，按最早注册的人排；后面是自己能进的封闭库
 function allBoards() {
   const boards = new Map();
   [...state.profiles].sort(byCreated).forEach((p) => {
     if (!boards.has(p.board_id)) boards.set(p.board_id, []);
     boards.get(p.board_id).push(p);
   });
-  return [...boards].map(([id, members]) => ({ id, members }));
+  const personal = [...boards].map(([id, members]) => ({ id, members, closed: false }));
+  const closed = state.boards.filter((b) => b.closed).sort(byCreated).map((b) => ({ id: b.id, members: membersOf(b.id), closed: true }));
+  return [...personal, ...closed];
 }
-const partners = () => (state.me ? state.profiles.filter((p) => p.board_id === state.me.board_id && p.id !== state.me.id) : []);
-const inRegion = () => state.restaurants.filter((r) => r.region === region);
+const listsOf = (boardId) => state.lists.filter((l) => l.board_id === boardId).sort(byListOrder);
+const curList = () => state.lists.find((l) => l.id === listId && l.board_id === state.boardId) || null;
+const inList = () => state.restaurants.filter((r) => r.list_id === listId);
 // 排好的：同一批（同一次「完成」）的按添加时间从左往右，新的一批放在旧的前面
-const rankedAt = (level) => inRegion()
+const rankedAt = (level) => inList()
   .filter((r) => r.level === level)
   .sort((a, b) => (b.ranked_at || '').localeCompare(a.ranked_at || '') || byCreated(a, b));
-const poolItems = () => inRegion().filter((r) => r.level == null).sort(byCreated);
-// 编辑模式里某一档（null = 待评区）放着的餐厅：只有这次从待评区拖出来的
+const poolItems = () => inList().filter((r) => r.level == null).sort(byCreated);
+// 编辑模式里某一档（null = 待评区）放着的：只有这次从待评区拖出来的
 const editItems = (level) => editing.ids
   .filter((id) => editing.pending.get(id) === level)
   .map(byId).filter(Boolean).sort(byCreated);
@@ -264,47 +342,93 @@ function avatarHtml(p, cls = '') {
   return `<span class="${c}" aria-hidden="true">${esc(first.toUpperCase())}</span>`;
 }
 
-/* ---------- 个人链接：网址后面加 ?u=用户名，打开就是这个人的榜单 ---------- */
-const linkUser = () => (new URLSearchParams(location.search).get('u') || '').trim().toLowerCase();
+const LOCK_ICON = '<svg class="lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+const CHEVRON = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const BACK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const THUMB_PATH = 'M6.6 8.4 9.7 3.1c.3-.5.8-.7 1.3-.6 1 .2 1.6 1.1 1.4 2.1l-.5 2.8h3.6c1.1 0 1.9 1 1.7 2.1l-1 5.2c-.2.9-.9 1.5-1.8 1.5H6.6zM2.8 8.4H5v8.4H2.8z';
+const THUMB_UP = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="${THUMB_PATH}" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+const THUMB_DOWN = `<svg viewBox="0 0 20 20" aria-hidden="true"><path transform="rotate(180 10 10)" d="${THUMB_PATH}" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+
+/* ---------- 每个库上次看的是哪份榜单 ---------- */
+function savedLists() {
+  try { return JSON.parse(lsGet(LIST_KEY) || '{}') || {}; } catch { return {}; }
+}
+function rememberList() {
+  if (!state.boardId || !listId) return;
+  const all = savedLists();
+  all[state.boardId] = listId;
+  lsSet(LIST_KEY, JSON.stringify(all));
+}
+// 换到一个库时显示哪份榜单：还是这个库就不换；换了库，先找和自己选的那份同名的，
+// 再找上次在这个库看的那份，再找旧版存的地区，最后是第一份。
+// （朋友没有同名的、临时显示了别的，回到自己的库还是原来那份）
+function pickList(boardId) {
+  const lists = listsOf(boardId);
+  if (!lists.length) return null;
+  const prev = state.lists.find((l) => l.id === listId);
+  if (prev && prev.board_id === boardId) return prev.id;
+  const byName = (name) => (name ? lists.find((l) => l.name.toLowerCase() === String(name).toLowerCase()) : null);
+  const saved = savedLists()[boardId];
+  return (byName(wantListName) || lists.find((l) => l.id === saved) || byName(lsGet(OLD_REGION_KEY)) || lists[0]).id;
+}
+
+/* ---------- 网址：?u=用户名 是这个人的榜单，?b=库 id 是封闭榜单（世间万物，只有成员能打开） ---------- */
+const urlParam = (k) => (new URLSearchParams(location.search).get(k) || '').trim().toLowerCase();
+const linkUser = () => urlParam('u');
+const linkBoard = () => urlParam('b');
 const myLink = () => `${location.origin}${location.pathname}?u=${encodeURIComponent(state.me.username)}`;
-// 把网址里的 ?u= 去掉（不刷新页面，也不留「返回」记录）
-function dropLinkUser() {
+// 把网址里的 ?u= / ?b= 去掉（不刷新页面，也不留「返回」记录）
+function dropLinkParams() {
   const url = new URL(location.href);
-  if (!url.searchParams.has('u')) return;
+  if (!url.searchParams.has('u') && !url.searchParams.has('b')) return;
   url.searchParams.delete('u');
+  url.searchParams.delete('b');
   history.replaceState(history.state, '', url.pathname + url.search + url.hash);
 }
 
-// 去看某个人的榜单：网址换成 ?u=用户名（浏览器的「返回」能回到上一份）。看的是自己的就等于回主页
-function goBoard(username) {
-  const p = state.profiles.find((x) => x.username === username);
-  if (!p) return;
-  if (state.me && p.board_id === state.me.board_id) { goMine(); return; }
+// 去看某个库：网址换成对应的 ?u= / ?b=（浏览器的「返回」能回到上一份）。看的是自己的就等于回主页
+function goToBoard(id) {
+  if (state.me && id === state.me.board_id) { goMine(); return; }
   const url = new URL(location.href);
-  url.searchParams.set('u', p.username);
+  url.searchParams.delete('u');
+  url.searchParams.delete('b');
+  if (isClosed(id)) url.searchParams.set('b', id);
+  else {
+    const p = membersOf(id)[0];
+    if (!p) return;
+    url.searchParams.set('u', p.username);
+  }
   history.pushState(null, '', url.pathname + url.search + url.hash);
   switchBoard();
+}
+
+function goBoard(username) {
+  const p = state.profiles.find((x) => x.username === username);
+  if (p) goToBoard(p.board_id);
 }
 
 // 回到自己的榜单（访客：回到网站默认的那份）
 function goMine() {
   const url = new URL(location.href);
-  if (url.searchParams.has('u')) {
+  if (url.searchParams.has('u') || url.searchParams.has('b')) {
     url.searchParams.delete('u');
+    url.searchParams.delete('b');
     history.pushState(null, '', url.pathname + url.search + url.hash);
   }
   switchBoard();
 }
 
-// 网址已经换好了，按网址重新加载榜单
+// 网址已经换好了，按网址重新加载
 async function switchBoard() {
   if (editing) exitEdit();
   closeAllSheets();
-  closeFriendsMenu();
+  closeMenus();
   commentDraft = null;
+  stopDraftWatch();
   await loadAll();
   window.scrollTo({ top: 0 });
   animateBoard();
+  focusComment();
 }
 
 /* ---------- 启动 ---------- */
@@ -344,42 +468,64 @@ async function onSession(session) {
   // 登录状态没变（比如只是 token 刷新）就不用重新加载
   if (state.loaded && (state.user?.id ?? null) === (user?.id ?? null)) return;
   if (editing) exitEdit();
-  if (user && afterLogin) { afterLogin = false; dropLinkUser(); }
+  if (user && afterLogin) { afterLogin = false; dropLinkParams(); }
   state.user = user; // null = 访客，只能看
   await loadAll();
 }
 
-// 显示哪份榜单：网址里有 ?u=用户名 就看这个人的；没有的话，登录了看自己的，访客看 homeUser 的
+// 显示哪个库：网址里有 ?b= 就看这个封闭榜单（得是成员），有 ?u=用户名 就看这个人的；
+// 都没有的话，登录了看自己的，访客看 homeUser 的
 let loadSeq = 0;
 async function loadAll() {
   const seq = ++loadSeq; // 几次加载撞在一起时（比如刚好在切换榜单），只用最后一次的结果
   try {
-    // select('*')：数据库还没加昵称、头像这两列时也照样能用
-    const profiles = await must(sb.from('profiles').select('*'));
+    // 第一轮：所有人、库、成员、榜单（都不大），一起拿
+    const [profiles, boards, members, lists] = await Promise.all([
+      must(sb.from('profiles').select('*')), // select('*')：数据库还没加昵称、头像这两列时也照样能用
+      must(sb.from('boards').select('*')),
+      must(sb.from('board_members').select('*')),
+      must(sb.from('lists').select('*')),
+    ]);
     const me = state.user ? profiles.find((p) => p.id === state.user.id) || null : null;
-    const wanted = linkUser();
-    const linked = wanted ? profiles.find((p) => p.username === wanted) || null : null;
-    const boardId = linked ? linked.board_id : me ? me.board_id : await homeBoard(profiles);
-    // 留言单独处理：拿不到（比如数据库还没升级）不影响看榜单。
-    // 在看别人的榜单时，顺便拿一份自己的（账户里的统计、导出备份都要用自己的）
-    const ownBoard = !!me && boardId === me.board_id;
-    const [restaurants, talk, myRows] = boardId
+    const wantBoard = linkBoard();
+    const wantUser = linkUser();
+    let boardId = null;
+    let missing = '';
+    if (wantBoard) {
+      // 封闭榜单：不是成员的话数据库根本不会返回它，所以这里找不到
+      const b = boards.find((x) => x.id === wantBoard && x.closed);
+      if (b) boardId = b.id; else missing = '没有找到这份榜单（也可能是没有权限看）';
+    } else if (wantUser) {
+      const p = profiles.find((x) => x.username === wantUser);
+      if (p) boardId = p.board_id; else missing = `没有找到用户「${wantUser.slice(0, 20)}」`;
+    }
+    if (!boardId) boardId = me ? me.board_id : await homeBoard(profiles);
+    // 第二轮：这个库的标签和留言；在看别人的库时顺便拿一份自己的（账户里的统计、设置、导出备份要用）；自己投过的票
+    const own = !!me && boardId === me.board_id;
+    const [restaurants, talk, myRows, votes] = boardId
       ? await Promise.all([
         must(sb.from('restaurants').select('*').eq('board_id', boardId)),
-        sb.from('comments').select('*').eq('board_id', boardId),
-        me && !ownBoard ? must(sb.from('restaurants').select('*').eq('board_id', me.board_id)) : null,
+        sb.from('comments').select('*').eq('board_id', boardId), // 留言拿不到不影响看榜单
+        me && !own ? must(sb.from('restaurants').select('*').eq('board_id', me.board_id)) : null,
+        me ? sb.from('votes').select('restaurant_id,value') : null,
       ])
-      : [[], { data: [], error: null }, null];
+      : [[], { data: [], error: null }, null, null];
     if (seq !== loadSeq) return;
     if (state.user && !me) toast('没找到你的用户资料，请确认已经运行了最新的 schema.sql', true);
-    if (wanted && !linked) { dropLinkUser(); toast(`没有找到用户「${wanted.slice(0, 20)}」`, true); }
+    if (missing) { dropLinkParams(); toast(missing, true); }
     if (talk.error) console.warn('留言加载失败', talk.error);
+    if (votes?.error) console.warn('投票加载失败', votes.error);
     Object.assign(state, {
-      profiles, me, boardId, restaurants,
-      myRestaurants: me ? (ownBoard ? restaurants : myRows || []) : [],
+      profiles, boards, members, lists, me, boardId, restaurants,
+      myRestaurants: me ? (own ? restaurants : myRows || []) : [],
+      myVotes: new Map((votes?.data || []).map((v) => [v.restaurant_id, v.value])),
       comments: talk.data || [], commentsError: talk.error ? errMsg(talk.error) : null,
       loadError: null,
     });
+    listId = pickList(boardId);
+    if (!wantListName && !isClosed(boardId)) wantListName = curList()?.name || null;
+    rememberList();
+    checkDraftTarget();
   } catch (e) {
     if (seq !== loadSeq) return;
     console.error(e);
@@ -392,7 +538,7 @@ async function loadAll() {
   if (first) animateBoard(); // 第一次打开：标签一个接一个冒出来
 }
 
-// 访客看谁的榜：config.js 里的 homeUser；没填就看餐厅最多的那个库
+// 访客看谁的榜：config.js 里的 homeUser；没填就看标签最多的那个库
 async function homeBoard(profiles) {
   const home = cfg.homeUser && profiles.find((p) => p.username === String(cfg.homeUser).toLowerCase());
   if (home) return home.board_id;
@@ -401,6 +547,41 @@ async function homeBoard(profiles) {
   rows.forEach((r) => { count[r.board_id] = (count[r.board_id] || 0) + 1; });
   const best = Object.keys(count).sort((a, b) => count[b] - count[a])[0];
   return best || [...profiles].sort(byCreated)[0]?.board_id || null;
+}
+
+// 只重新拿这个库的标签（排完序、编辑之前用；比整个重新加载快）
+async function refreshRestaurants() {
+  const boardId = state.boardId;
+  const rows = await must(sb.from('restaurants').select('*').eq('board_id', boardId));
+  if (boardId !== state.boardId) return;
+  state.restaurants = rows;
+  if (isOwn()) state.myRestaurants = rows;
+  renderAll();
+}
+
+// 只重新拿这份榜单的留言
+async function refreshComments() {
+  const boardId = state.boardId;
+  const { data, error } = await sb.from('comments').select('*').eq('board_id', boardId);
+  if (boardId !== state.boardId) return;
+  if (error) state.commentsError = errMsg(error);
+  else { state.comments = data || []; state.commentsError = null; }
+  checkDraftTarget();
+  renderComments();
+}
+
+// 新加 / 改好的标签放进页面里（不用整个重新加载）
+function putRow(row) {
+  const put = (list) => {
+    const i = list.findIndex((r) => r.id === row.id);
+    if (i >= 0) list[i] = row; else list.push(row);
+  };
+  if (row.board_id === state.boardId) put(state.restaurants);
+  if (state.me && row.board_id === state.me.board_id && state.myRestaurants !== state.restaurants) put(state.myRestaurants);
+}
+function dropRow(id) {
+  state.restaurants = state.restaurants.filter((r) => r.id !== id);
+  state.myRestaurants = state.myRestaurants.filter((r) => r.id !== id);
 }
 
 /* ---------- 渲染 ---------- */
@@ -412,27 +593,36 @@ function renderAll() {
     if (byId(detailId)) renderDetail(); else closeSheet($('#detailDialog'));
   }
   if ($('#accountDialog').open) state.me ? renderAccount() : closeSheet($('#accountDialog'));
+  if ($('#settingsDialog').open) state.me ? renderSettings() : closeSheet($('#settingsDialog'));
   if ($('#passwordDialog').open && !state.me) closeSheet($('#passwordDialog'));
+  if ($('#listDialog').open && !isOwn()) closeSheet($('#listDialog'));
   if ($('#profileDialog').open) renderProfile();
 }
 
 function renderChrome() {
-  $('#regionName').textContent = REGIONS[region];
-  $$('#regionMenu [data-region]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.region === region)));
+  const closed = isClosed();
+  const list = curList();
+  // 左上角：「锐评」+ 现在看的榜单（点一下换榜单）；封闭榜单只有一份，显示它的名字，不用下拉
+  $('#listName').textContent = closed ? boardOf().name : list ? list.name : state.loaded && state.boardId ? '还没有榜单' : '';
+  $('#listBtn').classList.toggle('fixed', closed);
+  $('#listBtn').setAttribute('aria-disabled', String(closed));
+  if (!$('#listMenu').hidden) closed ? closeListMenu() : renderListMenu();
   $$('#styleSeg [data-style]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.style === ratingStyle)));
   const me = state.me;
   $('#authBtn').innerHTML = me
     ? `${avatarHtml(me, 'ava-xs')}<span class="auth-name">${esc(displayName(me))}</span>`
     : esc(ALLOW_SIGNUP ? '登录 / 注册' : '登录');
-  $('#editBtn').hidden = !isMember();
-  // 看的不是自己的榜单（访客、别人的链接、好友下拉框）：顶上写「谁的榜单」；自己的不写
-  const other = !!state.boardId && !isMember();
+  $('#editBtn').hidden = !canEdit();
+  // 看的不是自己的库（访客、别人的链接、好友下拉框、世间万物）：顶上写「谁的榜单」；自己的不写
+  const other = !!state.boardId && !isOwn();
   $('#ownerBar').hidden = !other;
   if (other) {
-    // 头像点一下，看这个人的统计
-    $('#ownerAvatars').innerHTML = boardMembers().map((p) => `<button type="button" class="owner-ava" data-profile="${esc(p.id)}"`
+    // 头像点一下，看这个人（在这份榜单里）的统计
+    $('#ownerAvatars').innerHTML = membersOf().map((p) => `<button type="button" class="owner-ava" data-profile="${esc(p.id)}"`
       + ` aria-label="看 ${esc(displayName(p))} 的统计" title="${esc(displayName(p))}">${avatarHtml(p)}</button>`).join('');
     $('#ownerName').textContent = owners();
+    $('#ownerSuffix').textContent = closed ? '' : ' 的榜单';
+    $('#ownerLock').hidden = !closed;
     $('#backMine').hidden = !me;
   }
   // 好友下拉框：不止一份榜单时就显示（没登录的访客也能用，同样只能看）
@@ -440,15 +630,55 @@ function renderChrome() {
   if (!$('#friendsMenu').hidden) renderFriendsMenu();
 }
 
-/* ---------- 好友下拉框：所有人的榜单，点一下去看（只能看，不能改） ---------- */
+/* ---------- 左上角的榜单下拉框：这个库的所有榜单；自己的库最下面是「添加榜单」 ---------- */
+function renderListMenu() {
+  const lists = listsOf(state.boardId);
+  const items = lists.map((l) => `<button type="button" role="menuitemradio" aria-checked="${l.id === listId}" data-list="${esc(l.id)}">`
+    + `<span class="mi-name">${esc(l.name)}</span></button>`).join('');
+  const add = isOwn()
+    ? `${lists.length ? '<div class="menu-sep" role="separator"></div>' : ''}<button type="button" role="menuitem" class="menu-add" data-act="list-add"><span>＋ 添加榜单</span></button>`
+    : '';
+  $('#listMenu').innerHTML = items + add || '<p class="menu-empty">还没有榜单</p>';
+}
+
+function toggleListMenu(e) {
+  e.stopPropagation();
+  if (isClosed()) return;
+  const menu = $('#listMenu');
+  if (menu.hidden) renderListMenu();
+  menu.hidden = !menu.hidden;
+  $('#listBtn').setAttribute('aria-expanded', String(!menu.hidden));
+  closeFriendsMenu();
+}
+
+function closeListMenu() {
+  $('#listMenu').hidden = true;
+  $('#listBtn').setAttribute('aria-expanded', 'false');
+}
+
+function chooseList(id) {
+  closeListMenu();
+  if (id === listId) return;
+  listId = id;
+  wantListName = curList()?.name || null;
+  rememberList();
+  renderChrome();
+  renderBoard();
+  window.scrollTo({ top: 0 });
+  animateBoard();
+}
+
+/* ---------- 好友下拉框：所有人的榜单，点一下去看（只能看，不能改）；世间万物只有成员看得到 ---------- */
 function renderFriendsMenu() {
   const mine = state.me?.board_id;
-  const boards = allBoards().sort((a, b) => Number(b.id === mine) - Number(a.id === mine)); // 自己的放最上面
-  $('#friendsMenu').innerHTML = boards.map(({ id, members }) => {
-    const label = id === mine ? '我的榜单' : members.map(displayName).join(' & ');
-    return `<button type="button" role="menuitemradio" aria-checked="${id === state.boardId}" data-go-user="${esc(members[0].username)}">`
-      + `<span class="fm-who"><span class="fm-avas">${members.map((p) => avatarHtml(p, 'ava-xs')).join('')}</span>`
-      + `<span class="fm-name">${esc(label)}</span></span></button>`;
+  const order = (b) => (b.id === mine ? 0 : b.closed ? 1 : 2); // 自己的放最上面，然后是封闭榜单
+  const boards = allBoards().sort((a, b) => order(a) - order(b));
+  $('#friendsMenu').innerHTML = boards.map((b) => {
+    const label = b.id === mine ? '我的榜单' : b.closed ? boardOf(b.id).name : b.members.map(displayName).join(' & ');
+    const avas = b.members.slice(0, 4).map((p) => avatarHtml(p, 'ava-xs')).join('');
+    return `<button type="button" role="menuitemradio" aria-checked="${b.id === state.boardId}" data-go-board="${esc(b.id)}">`
+      + `<span class="fm-who"><span class="fm-avas">${avas}</span>`
+      + `<span class="fm-name">${esc(label)}</span>${b.closed ? LOCK_ICON : ''}</span></button>`;
   }).join('');
 }
 
@@ -458,13 +688,17 @@ function toggleFriendsMenu(e) {
   if (menu.hidden) renderFriendsMenu();
   menu.hidden = !menu.hidden;
   $('#friendsBtn').setAttribute('aria-expanded', String(!menu.hidden));
-  $('#regionMenu').hidden = true;
-  $('#regionBtn').setAttribute('aria-expanded', 'false');
+  closeListMenu();
 }
 
 function closeFriendsMenu() {
   $('#friendsMenu').hidden = true;
   $('#friendsBtn').setAttribute('aria-expanded', 'false');
+}
+
+function closeMenus() {
+  closeListMenu();
+  closeFriendsMenu();
 }
 
 function chip(r, hit = false) {
@@ -494,12 +728,22 @@ function renderBoard() {
   if (state.loadError) {
     board.innerHTML = `<p class="empty-note board-note">加载失败：${esc(state.loadError)}</p>`;
     pool.innerHTML = '';
+    $('#stats').textContent = '';
+    return;
+  }
+  const list = curList();
+  pool.hidden = !list;
+  if (!list) {
+    board.innerHTML = `<p class="empty-note board-note">${isOwn() ? '还没有榜单：点左上角的「锐评」，添加一份' : '这里还没有榜单'}</p>`;
+    pool.innerHTML = '';
+    $('#stats').textContent = '';
+    $('#searchInfo').textContent = '';
     return;
   }
   const isEdit = !!editing;
   const q = searchQuery();
-  // 搜索时只留下相关的餐厅（高亮，顺序不变），不相关的先藏起来
-  const shown = (list) => (q ? list.filter((r) => matches(r, q)) : list);
+  // 搜索时只留下相关的（高亮，顺序不变），不相关的先藏起来
+  const shown = (items) => (q ? items.filter((r) => matches(r, q)) : items);
   const tierStyle = ratingStyle === 'tier';
   const top = (level) => (level === 10 ? ' top' : '');
 
@@ -526,20 +770,20 @@ function renderBoard() {
 
   const waiting = isEdit ? editItems(null) : shown(poolItems());
   let emptyNote;
-  if (isEdit) emptyNote = editing.ids.length ? '都排好了，点左上角「完成」保存' : '待评区是空的，先添加餐厅吧';
-  else if (q) emptyNote = '待评区里没有相关的餐厅';
-  else emptyNote = isMember() ? '新添加的餐厅会先放在这里，点「编辑」把它们排进上面的档' : '这里是还没排的餐厅';
+  if (isEdit) emptyNote = editing.ids.length ? '都排好了，点左上角「完成」保存' : '待评区是空的，先添加一个吧';
+  else if (q) emptyNote = '待评区里没有找到';
+  else emptyNote = canEdit() ? '新添加的会先放在这里，点「编辑」把它们排进上面的档' : '这里是还没排的';
   pool.innerHTML = `<div class="pool-head"><span>待评 · ${waiting.length}</span>`
     + `<span>${isEdit ? '按住拖到上面' : '按添加时间'}</span></div>`
     + `<div class="track">${waiting.length ? waiting.map((r) => chip(r, !!q)).join('') : `<span class="empty-note">${emptyNote}</span>`}</div>`;
   if (isEdit) pool.dataset.drop = 'pool'; else delete pool.dataset.drop;
   pool.classList.remove('drop-hover');
 
-  const hits = q ? inRegion().filter((r) => matches(r, q)).length : 0;
-  $('#searchInfo').textContent = q ? (hits ? `找到 ${hits} 家` : '没找到相关的餐厅') : '';
-  const ranked = inRegion().filter((r) => r.level != null).length;
-  const who = owners();
-  $('#stats').textContent = `${who ? `${who} 的排行 · ` : ''}${REGIONS[region]} · 已排 ${ranked} 家 · 待评 ${poolItems().length} 家`;
+  const hits = q ? inList().filter((r) => matches(r, q)).length : 0;
+  $('#searchInfo').textContent = q ? (hits ? `找到 ${hits} 个` : '没找到') : '';
+  const ranked = inList().filter((r) => r.level != null).length;
+  const where = isClosed() ? boardOf().name : `${owners() ? `${owners()} 的排行 · ` : ''}${list.name}`;
+  $('#stats').textContent = `${where} · 已排 ${ranked} 个 · 待评 ${poolItems().length} 个`;
 }
 
 function onSearchInput() {
@@ -610,7 +854,7 @@ function renderDetail() {
     ? `<div class="d-details">${r.details.map((d) => `<p>${esc(d)}</p>`).join('')}</div>`
     : '<p class="d-details muted small">还没有写细节</p>';
   const meta = `由 ${esc(nameOf(r.created_by))} 添加 · ${r.level ? `由 ${esc(nameOf(r.ranked_by))} 排序（${esc(levelLabel(r.level, 'tier'))} / ${LETTERS[r.level]} / ${r.level}）` : '还没排序'}`;
-  const actions = isMember()
+  const actions = canEdit()
     ? `<div class="d-actions">
         <button type="button" class="ghost small-btn" data-act="edit">编辑</button>
         ${r.level ? '<button type="button" class="ghost small-btn" data-act="unrank">放回待评</button>' : ''}
@@ -623,20 +867,71 @@ function renderDetail() {
       <div class="d-name" id="dName">
         <h2 id="detailName">${esc(r.name)}</h2>
         <button type="button" class="name-toggle" id="nameToggle" hidden aria-label="展开完整名称" aria-expanded="false">
-          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 1.5 9 6l-5.5 4.5z" fill="currentColor"/></svg>
+          <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 1.5 9 6l-3.5 4.5z" fill="currentColor"/></svg>
         </button>
       </div>
       <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
     </div>
     ${pics}
     ${details}
-    <p class="d-meta">${meta}</p>
+    <div class="d-foot">
+      <p class="d-meta">${meta}</p>
+      ${isClosed() ? '' : votesHtml(r)}
+    </div>
     ${actions}`;
   // 点一下图片（不是滑动）就全屏看大图
   detailCarousel = n
     ? setupCarousel($('#carousel'), n, { counter: $('#carouselCounter'), onTap: (i) => openViewer(r, i) })
     : null;
   requestAnimationFrame(checkNameOverflow);
+}
+
+/* ---------- 投票：细节弹窗右下角，左边赞同、中间总分、右边反对。每人每个标签一票，再点一次收回 ---------- */
+function votesHtml(r) {
+  const mine = state.myVotes.get(r.id) || 0;
+  const can = canVote();
+  const n = r.score || 0;
+  const dis = can ? '' : ' disabled';
+  return `<div class="votes${can ? '' : ' readonly'}" id="votes" data-id="${esc(r.id)}"${can ? '' : ' title="自己的榜单不能投票，这是别人投的总分"'}>`
+    + `<button type="button" class="vote up" data-vote="1" aria-pressed="${mine === 1}" aria-label="赞同"${dis}>${THUMB_UP}</button>`
+    + `<span class="vote-n${n > 0 ? ' pos' : n < 0 ? ' neg' : ''}" aria-label="总分 ${n}">${n}</span>`
+    + `<button type="button" class="vote down" data-vote="-1" aria-pressed="${mine === -1}" aria-label="反对"${dis}>${THUMB_DOWN}</button>`
+    + '</div>';
+}
+
+const voting = new Set(); // 正在投票的标签（数据库还没回来时，再点不算）
+async function castVote(btn) {
+  const box = btn.closest('.votes');
+  const r = box && byId(box.dataset.id);
+  if (!r) return;
+  if (!state.me) return openAuth('login', '登录后才能投票');
+  if (!canVote() || voting.has(r.id)) return;
+  const want = Number(btn.dataset.vote);
+  const cur = state.myVotes.get(r.id) || 0;
+  const next = cur === want ? 0 : want; // 点已经按下去的那个 = 收回
+  const before = r.score || 0;
+  // 先在页面上改（马上有反应），数据库回来以后用真实的总分
+  setVote(r, next, before + next - cur);
+  voting.add(r.id);
+  try {
+    const score = await must(sb.rpc('vote', { rid: r.id, v: next }));
+    setVote(r, next, typeof score === 'number' ? score : r.score);
+  } catch (e) {
+    setVote(r, cur, before);
+    toast(errMsg(e), true);
+  } finally {
+    voting.delete(r.id);
+  }
+}
+
+function setVote(r, mine, score) {
+  if (mine) state.myVotes.set(r.id, mine); else state.myVotes.delete(r.id);
+  const changed = (r.score || 0) !== score;
+  r.score = score;
+  const box = $('#votes');
+  if (!box || box.dataset.id !== r.id) return;
+  box.outerHTML = votesHtml(r);
+  if (changed) bump($('#votes .vote-n'));
 }
 
 const ZOOM_ICON = '<svg viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -648,7 +943,7 @@ function carouselHtml(r, id, { cls = '', hint = false } = {}) {
   const photos = r.photos || [];
   const n = photos.length;
   const slide = (p, i, copy) => `<div class="slide"${copy ? ' aria-hidden="true"' : ''}>`
-    + `<img src="${esc(photoUrl(p.src))}" alt="${copy ? '' : esc(`${r.name} 第 ${i + 1} 张图`)}" draggable="false"></div>`;
+    + `<img src="${esc(photoUrl(p.src))}" alt="${copy ? '' : esc(`${r.name} 第 ${i + 1} 张图`)}" draggable="false" decoding="async"></div>`;
   const track = n > 1
     ? slide(photos[n - 1], n - 1, true) + photos.map((p, i) => slide(p, i, false)).join('') + slide(photos[0], 0, true)
     : photos.map((p, i) => slide(p, i, false)).join('');
@@ -657,7 +952,7 @@ function carouselHtml(r, id, { cls = '', hint = false } = {}) {
     : '';
   const zoom = hint ? `<span class="zoom-hint" aria-hidden="true">${ZOOM_ICON}</span>` : '';
   return `<div class="carousel${cls ? ` ${cls}` : ''}" id="${id}" tabindex="0" role="group" aria-label="${hint ? '图片，点一下看大图' : '大图'}">`
-    + `<div class="slides"${n > 1 ? ' style="transform:translateX(-100%)"' : ''}>${track}</div>${nav}${zoom}</div>`;
+    + `<div class="slides"${n > 1 ? ' style="transform:translate3d(-100%, 0, 0)"' : ''}>${track}</div>${nav}${zoom}</div>`;
 }
 
 // 全屏看大图：黑底，整张图尽量放大并完整显示；左右滑 / ‹ › / 键盘左右键翻页，点一下图片或 × 关闭
@@ -687,23 +982,30 @@ function checkNameOverflow() {
 // 多张图左右滑，首尾相连：在最后一张往左滑，第一张从右边接着滑进来；在第一张往右滑，最后一张从左边滑进来。
 // 做法：轨道是 [最后一张的副本, 第 1 张, …, 第 n 张, 第一张的副本]，
 // 滑到副本上、动画一结束，就不带动画地跳回真的那一张（两张长得一样，看不出来）。
+// 跟手：手指动一下，图片在下一帧跟着动一下；松手时看手指的速度：轻轻一甩也能翻页，甩得越快、翻得越快。
+// 前后两张图提前解码好，滑到的时候不用临时解码（大图临时解码会卡一下）。
 // 选项：counter = 显示「2 / 3」的元素；first = 一开始显示第几张（0 开始）；onTap(第几张) = 点了一下（不是滑动）。
 // 返回 { show(第几张), index() }，用来在细节弹窗和大图之间同步停在哪一张。
 function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}) {
   let dragged = false; // 刚才是不是滑动（滑动松手后浏览器可能还会发一次 click，不能当成点击）
+  const imgs = $$('.slide img', root);
+  const warm = (k) => { const img = imgs[k]; if (img?.decode) img.decode().catch(() => {}); };
   const tapAt = () => onTap?.(n > 1 ? real() - 1 : 0);
   root.addEventListener('keydown', (e) => { if (e.key === 'Enter') tapAt(); });
   if (n < 2) { // 只有一张：不用滑，点一下看大图
     root.addEventListener('click', tapAt);
+    warm(0);
     return { show() {}, index: () => 0 };
   }
   const slides = $('.slides', root);
   let p = 1; // 轨道上的位置：0 = 最后一张的副本，1..n = 真的，n + 1 = 第一张的副本
   let start = null;
   let settleTimer = 0;
+  let raf = 0;
   const real = () => (p === 0 ? n : p === n + 1 ? 1 : p);
   const showCounter = () => { if (counter) counter.textContent = `${real()} / ${n}`; };
-  const place = (dx = 0) => { slides.style.transform = `translateX(calc(${-p * 100}% + ${dx}px))`; };
+  const place = (dx = 0) => { slides.style.transform = `translate3d(calc(${-p * 100}% + ${dx}px), 0, 0)`; };
+  const warmAround = () => { warm(p - 1); warm(p); warm(p + 1); };
   // 不带动画直接放到位置 k（正在播的动画也会立刻结束）
   const jump = (k) => {
     slides.classList.add('dragging');
@@ -716,43 +1018,68 @@ function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}
     clearTimeout(settleTimer);
     jump(real());
   };
-  const moveTo = (k) => { // 带动画滑到位置 k
+  const moveTo = (k, ms = 360) => { // 带动画滑到位置 k，用 ms 毫秒
+    slides.style.transitionDuration = `${ms}ms`;
     p = k;
     place();
     showCounter();
+    warmAround();
     // 正常是动画结束（transitionend）时换回真的那张；万一浏览器没发这个事件，过一会儿也会换
     clearTimeout(settleTimer);
-    if (p === 0 || p === n + 1) settleTimer = setTimeout(settle, 450);
+    if (p === 0 || p === n + 1) settleTimer = setTimeout(settle, ms + 90);
   };
   slides.addEventListener('transitionend', (e) => { if (e.target === slides) settle(); });
   root.addEventListener('pointerdown', (e) => {
     settle();
     dragged = false;
-    start = { x: e.clientX, y: e.clientY, dx: 0, on: false, id: e.pointerId };
+    start = { x: e.clientX, y: e.clientY, dx: 0, on: false, id: e.pointerId, pts: [] };
   });
   root.addEventListener('pointermove', (e) => {
     if (!start || e.pointerId !== start.id) return;
-    const dx = e.clientX - start.x;
-    const dy = e.clientY - start.y;
-    if (!start.on && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+    if (!start.on) {
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      if (Math.abs(dx) <= 8 || Math.abs(dx) <= Math.abs(dy)) return;
       start.on = true;
+      start.x = e.clientX; // 从这里开始跟手（不然图片会突然跳一下）
       slides.classList.add('dragging');
       try { root.setPointerCapture(e.pointerId); } catch { /* 手指已经抬起等情况，不影响滑动 */ }
     }
-    if (start.on) {
-      start.dx = dx;
-      place(dx);
+    start.dx = e.clientX - start.x;
+    start.pts.push({ t: e.timeStamp || performance.now(), x: e.clientX });
+    if (start.pts.length > 8) start.pts.shift();
+    if (!raf) {
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        if (start?.on) place(start.dx);
+      });
     }
   });
+  // 松手前最后 100 毫秒里手指的速度（像素 / 毫秒，往右是正）
+  const speedOf = (pts) => {
+    const last = pts[pts.length - 1];
+    const firstPt = pts.find((q) => last.t - q.t <= 100) || pts[0];
+    const dt = last.t - firstPt.t;
+    return dt > 0 ? (last.x - firstPt.x) / dt : 0;
+  };
   const end = () => {
     if (!start) return;
-    const { on, dx } = start;
+    const { on, dx, pts } = start;
     start = null;
+    cancelAnimationFrame(raf);
+    raf = 0;
     dragged = on;
     slides.classList.remove('dragging');
-    if (on && dx < -40) moveTo(p + 1); // 往左滑：下一张（最后一张之后接第一张）
-    else if (on && dx > 40) moveTo(p - 1); // 往右滑：上一张（第一张之前接最后一张）
-    else place(); // 滑得不够远，弹回去
+    if (!on) { place(); return; }
+    const w = root.clientWidth || 1;
+    const v = pts.length > 1 ? speedOf(pts) : 0;
+    let k = p;
+    if (dx < -w * 0.22 || (v < -0.3 && dx < -12)) k = p + 1; // 往左滑：下一张（最后一张之后接第一张）
+    else if (dx > w * 0.22 || (v > 0.3 && dx > 12)) k = p - 1; // 往右滑：上一张（第一张之前接最后一张）
+    // 剩下的距离按手指的速度走完（最快 160 毫秒，最慢 380 毫秒）
+    const rest = k === p ? Math.abs(dx) : w - Math.abs(dx);
+    const ms = Math.round(Math.min(380, Math.max(160, (rest / Math.max(Math.abs(v), 0.9)) * 1.5)));
+    moveTo(k, ms);
   };
   root.addEventListener('pointerup', end);
   root.addEventListener('pointercancel', end);
@@ -773,22 +1100,33 @@ function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}
   });
   jump(first + 1);
   showCounter();
+  warmAround();
   return {
-    show: (i) => { jump(i + 1); showCounter(); }, // 不带动画直接显示第 i 张
+    show: (i) => { jump(i + 1); showCounter(); warmAround(); }, // 不带动画直接显示第 i 张
     index: () => real() - 1,
   };
 }
 
-/* ---------- 添加 / 编辑餐厅 ---------- */
+/* ---------- 添加 / 编辑标签 ----------
+   选好图片马上在后台处理、上传（不用等点「完成」）：每张图上有进度圈，下面有一条总进度；
+   点「完成」时还没传完就等它传完。没保存就关掉的话，刚传上去的图会删掉。 */
 function openEditor(r = null) {
-  if (!state.me) return openAuth('login', '登录后才能添加餐厅');
-  if (!isMember()) return toast(`这是 ${owners()} 的榜单，回到自己的榜单才能添加`, true);
+  if (!state.me) return openAuth('login', '登录后才能添加');
+  if (!canEdit()) return toast(`这是 ${owners()} 的榜单，回到自己的榜单才能添加`, true);
+  const list = r ? state.lists.find((l) => l.id === r.list_id) : curList();
+  if (!list) return toast('还没有榜单：点左上角的「锐评」添加一份', true);
+  if (form && !form.saved) discardUploads(form);
   form = {
     id: r?.id || null,
-    photos: (r?.photos || []).map((p) => ({ kind: 'old', src: p.src, thumb: p.thumb, preview: photoUrl(p.thumb || p.src) })),
+    boardId: state.boardId,
+    listId: list.id,
+    photos: (r?.photos || []).map((p) => ({
+      key: uid(), kind: 'old', status: 'done', progress: 1, src: p.src, thumb: p.thumb, preview: photoUrl(p.thumb || p.src),
+    })),
     removed: [],
+    saved: false,
   };
-  $('#editTitle').textContent = r ? '编辑餐厅' : `添加到 ${REGIONS[region]}`;
+  $('#editTitle').textContent = r ? '编辑' : `添加到 ${isClosed() ? boardOf().name : list.name}`;
   $('#editSubmit').textContent = '完成';
   const f = $('#editForm');
   f.reset();
@@ -802,86 +1140,200 @@ function openEditor(r = null) {
   $('#editDialog').scrollTop = 0;
 }
 
+const STATE_ICON = '<span class="slot-ring"></span>';
+function photoSlotHtml(p, i) {
+  return `<div class="photo-slot ${p.status}${i === 0 ? ' is-cover' : ''}" data-key="${esc(p.key)}" style="--p:${p.progress || 0}">
+      ${p.preview ? `<img src="${esc(p.preview)}" alt="第 ${i + 1} 张图" draggable="false">` : ''}
+      <span class="cover-tag">封面</span>
+      <span class="slot-state" aria-hidden="true">${STATE_ICON}</span>
+      ${p.status === 'error' ? `<button type="button" class="slot-retry" data-retry="${esc(p.key)}" aria-label="重新上传这张图" title="${esc(p.error || '上传失败')}">⟳</button>` : ''}
+      <button type="button" class="icon-btn slot-rm" data-rm-photo="${esc(p.key)}" aria-label="删掉这张图">×</button>
+    </div>`;
+}
+
 function renderPhotoSlots() {
-  const slots = form.photos.map((p, i) => `
-    <div class="photo-slot">
-      <img src="${esc(p.preview)}" alt="第 ${i + 1} 张图">
-      ${i === 0 ? '<span class="cover-tag">封面</span>' : ''}
-      <button type="button" class="icon-btn" data-rm-photo="${i}" aria-label="删掉这张图">×</button>
-    </div>`).join('');
+  if (!form) return;
   const add = form.photos.length < MAX_PHOTOS
     ? '<button type="button" class="photo-add" id="photoAddBtn" aria-label="添加图片">+</button>'
     : '';
-  $('#photoSlots').innerHTML = slots + add;
+  $('#photoSlots').innerHTML = form.photos.map(photoSlotHtml).join('') + add;
+  renderPhotoProgress();
+}
+
+// 只更新一张图的状态（上传进度一秒能来很多次，不用整个重新画）
+function updateSlot(p) {
+  const el = $(`#photoSlots .photo-slot[data-key="${CSS.escape(p.key)}"]`);
+  if (!el) return;
+  const i = form ? form.photos.indexOf(p) : 0;
+  if (!el.classList.contains(p.status) || (p.preview && !$('img', el)) || p.status === 'error') {
+    const was = el.className;
+    el.outerHTML = photoSlotHtml(p, i);
+    // 刚传好：打个勾
+    if (p.status === 'done' && /uploading|queued/.test(was)) $(`#photoSlots .photo-slot[data-key="${CSS.escape(p.key)}"]`)?.classList.add('just-done');
+    return;
+  }
+  el.style.setProperty('--p', p.progress || 0);
+}
+
+// 图片下面的进度框：处理到第几张、传了多少；都传好了就收起来
+let progressHideTimer = 0;
+function renderPhotoProgress() {
+  const box = $('#photoProgress');
+  if (!form) { box.hidden = true; return; }
+  const fresh = form.photos.filter((p) => p.kind === 'new');
+  const busyOnes = fresh.filter((p) => ['processing', 'queued', 'uploading'].includes(p.status));
+  const failed = fresh.filter((p) => p.status === 'error');
+  const done = fresh.filter((p) => p.status === 'done');
+  clearTimeout(progressHideTimer);
+  if (!fresh.length || (!busyOnes.length && !failed.length && !form.justDone)) { box.hidden = true; return; }
+  // 每张图：处理占 15%，上传占 85%
+  const part = (p) => (p.status === 'done' ? 1 : p.status === 'processing' ? 0.05 : 0.15 + 0.85 * (p.progress || 0));
+  const pct = Math.round((100 * fresh.reduce((s, p) => s + (p.status === 'error' ? 0 : part(p)), 0)) / fresh.length);
+  let text;
+  let cls = '';
+  if (busyOnes.some((p) => p.status === 'processing')) {
+    const k = fresh.findIndex((p) => p.status === 'processing') + 1;
+    text = `正在处理第 ${k} 张图…`;
+  } else if (busyOnes.length) {
+    text = `正在上传 ${done.length}/${fresh.length} 张`;
+  } else if (failed.length) {
+    text = `有 ${failed.length} 张没传上去，点图片上的 ⟳ 再试一次`;
+    cls = 'err';
+  } else {
+    text = `${fresh.length} 张图都传好了`;
+    cls = 'ok';
+  }
+  box.hidden = false;
+  box.className = `photo-progress${cls ? ` ${cls}` : ''}`;
+  box.innerHTML = `<div class="pp-row"><span>${esc(text)}</span><span>${failed.length && !busyOnes.length ? '' : `${cls === 'ok' ? 100 : pct}%`}</span></div>`
+    + `<div class="pp-bar"><i style="width:${cls === 'ok' ? 100 : pct}%"></i></div>`;
+  if (cls === 'ok') {
+    progressHideTimer = setTimeout(() => {
+      if (!form) return;
+      form.justDone = false;
+      box.classList.add('leaving');
+      setTimeout(() => { if (form && !form.justDone) renderPhotoProgress(); }, 260);
+    }, 1600);
+  }
 }
 
 async function addPhotos(files) {
-  for (const file of files) {
-    if (form.photos.length >= MAX_PHOTOS) { toast(`最多 ${MAX_PHOTOS} 张图`); break; }
+  const f = form;
+  if (!f) return;
+  const room = MAX_PHOTOS - f.photos.length;
+  if (files.length > room) toast(`最多 ${MAX_PHOTOS} 张图，多出来的没有加`);
+  const picked = [];
+  for (const file of files.slice(0, Math.max(0, room))) {
     if (!/^image\//.test(file.type || 'image/')) { toast(`「${file.name}」不是图片`, true); continue; }
     if (file.size > MAX_FILE_MB * 1024 * 1024) { toast(`「${file.name}」太大了，每张最多 ${MAX_FILE_MB} MB`, true); continue; }
-    let thumb;
-    let clean;
+    const p = { key: uid(), kind: 'new', status: 'processing', progress: 0, file };
+    f.photos.push(p);
+    picked.push(p);
+  }
+  if (!picked.length) return;
+  f.justDone = true;
+  renderPhotoSlots(); // 先把格子摆出来（转圈），马上就有反应
+  for (const p of picked) {
+    if (form !== f || !f.photos.includes(p)) continue; // 编辑框关了，或者这张已经删掉
+    await nextFrame();
     try {
-      thumb = await makeThumb(file);
-    } catch {
-      toast('这张图片浏览器打不开（可能是 HEIC 格式），请换成 JPG 或 PNG', true);
-      continue;
-    }
-    try {
-      clean = await stripLocation(file); // 上传的是去掉位置信息之后的那份
+      const out = await preparePhoto(p.file);
+      if (form !== f || !f.photos.includes(p)) continue;
+      Object.assign(p, out, { preview: URL.createObjectURL(out.thumbBlob), status: 'queued', progress: 0 });
+      delete p.file;
     } catch (e) {
       console.error(e);
-      toast(`「${file.name}」处理失败，请换一张`, true);
+      if (form === f && f.photos.includes(p)) f.photos.splice(f.photos.indexOf(p), 1);
+      toast(e?.message === 'decode' ? '这张图片浏览器打不开（可能是 HEIC 格式），请换成 JPG 或 PNG' : `「${p.file?.name || '图片'}」处理失败，请换一张`, true);
+      if (form === f) renderPhotoSlots();
       continue;
     }
-    form.photos.push({ kind: 'new', file: clean, thumbBlob: thumb, preview: URL.createObjectURL(thumb) });
-    renderPhotoSlots();
+    updateSlot(p);
+    renderPhotoProgress();
+    pumpUploads(f);
   }
 }
 
-// 把图片画到画布上再存成 JPG（长边最多 maxEdge 像素）。画布不会带上原图的任何附加信息（位置、时间等）
-async function drawToJpeg(file, maxEdge, quality) {
-  const url = URL.createObjectURL(file);
+// 处理一张图：解码一次，做出要上传的图（长边最多 2048）和缩略图（长边 360）。
+// 画布不会带上原图的任何附加信息（位置、时间等）；不重新压缩的那种，先把位置信息抹掉
+async function preparePhoto(file) {
+  const head = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const kind = head[0] === 0xFF && head[1] === 0xD8 ? 'jpeg'
+    : head[0] === 0x89 && ascii(head, 1, 3) === 'PNG' ? 'png'
+      : ascii(head, 0, 3) === 'GIF' ? 'gif' : 'other';
+  const img = await loadImage(file);
   try {
-    const img = new Image();
-    img.src = url;
-    await img.decode();
-    const s = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(img.naturalWidth * s));
-    c.height = Math.max(1, Math.round(img.naturalHeight * s));
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', quality));
+    const small = Math.max(img.naturalWidth, img.naturalHeight) <= PHOTO_PX;
+    const base = file.name.replace(/\.[^.]*$/, '') || 'photo';
+    let photo = null;
+    if (kind === 'gif' && file.size <= GIF_BYTES) photo = file; // 动图原样（GIF 里本来就没有位置信息）
+    else if (small && file.size <= KEEP_BYTES && (kind === 'jpeg' || kind === 'png')) photo = await scrubbed(file, kind, base);
+    let big = null;
+    if (!photo) {
+      await nextFrame();
+      big = drawScaled(img, PHOTO_PX);
+      photo = await canvasBlob(big, PHOTO_QUALITY, `${base}.jpg`);
+    }
+    await nextFrame();
+    // 缩略图从缩小过的那张再缩（分两步缩，比一下子从几千像素缩到 360 更清楚、更快）
+    const small2 = drawScaled(big || img, THUMB_PX);
+    const thumb = await canvasBlob(small2, 0.82);
+    if (big) big.width = big.height = 0; // 早点把画布的内存还回去（iPhone 上画布内存有限）
+    small2.width = small2.height = 0;
+    return { photoBlob: photo, thumbBlob: thumb };
   } finally {
-    URL.revokeObjectURL(url);
+    URL.revokeObjectURL(img.src);
   }
 }
 
-// 缩略图：长边 360px 的 JPG，只用在标签封面和添加页预览；细节弹窗里看的是原图
-const makeThumb = (file) => drawToJpeg(file, THUMB_PX, 0.82);
+async function loadImage(file) {
+  const img = new Image();
+  img.decoding = 'async';
+  img.src = URL.createObjectURL(file);
+  try {
+    await img.decode();
+  } catch {
+    URL.revokeObjectURL(img.src);
+    throw new Error('decode');
+  }
+  return img;
+}
 
-/* ---------- 上传前去掉照片里的位置信息 ----------
+// 把图（img 或画布）画到一张长边最多 maxEdge 的画布上（照片的方向浏览器会自动摆正）
+function drawScaled(src, maxEdge) {
+  const w = src.naturalWidth || src.width;
+  const h = src.naturalHeight || src.height;
+  const s = Math.min(1, maxEdge / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * s));
+  c.height = Math.max(1, Math.round(h * s));
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#0b0b0b'; // 透明的 PNG 底下垫一层和图片框一样的黑
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+
+function canvasBlob(c, quality, name = '') {
+  return new Promise((res, rej) => c.toBlob((b) => {
+    if (!b) return rej(new Error('encode'));
+    res(name ? new File([b], name, { type: 'image/jpeg' }) : b);
+  }, 'image/jpeg', quality));
+}
+
+/* ---------- 不重新压缩的图：上传前去掉照片里的位置信息 ----------
    手机拍的照片里常常写着拍摄地点（GPS 坐标），而网站上的图片谁都能下载，所以上传前先去掉：
    - JPG：把 EXIF 里 GPS 那一组清零，XMP / IPTC（也可能写着地点）的内容抹成空白。
           直接改原文件的字节，不重新压缩：像素、方向、颜色和原图完全一样，文件大小也不变。
    - PNG：去掉 EXIF 块和文字块（XMP 也存在文字块里）。
-   - GIF：本来就没有位置信息，原样上传。
-   - 其他（HEIC、WebP…）或者文件结构看不懂：重新画成 JPG（长边最多 4096 像素），附加信息全部去掉。
-     HEIC 本来只有 Safari 能显示，转成 JPG 以后大家都能看。 */
-async function stripLocation(file) {
+   文件结构看不懂的返回 null，交给画布重新画（画布本来就不带任何附加信息）。
+   比较大的图都是用画布重新画的，用不着这一步。 */
+async function scrubbed(file, kind, base) {
   const b = new Uint8Array(await file.arrayBuffer());
-  const base = file.name.replace(/\.[^.]*$/, '') || 'photo';
-  if (b[0] === 0xFF && b[1] === 0xD8) {
-    if (scrubJpeg(b)) return new File([b], `${base}.jpg`, { type: 'image/jpeg' });
-  } else if (b[0] === 0x89 && ascii(b, 1, 3) === 'PNG') {
-    const png = stripPng(b);
-    if (png) return new File([png], `${base}.png`, { type: 'image/png' });
-  } else if (ascii(b, 0, 3) === 'GIF') {
-    return file;
-  }
-  const jpg = await drawToJpeg(file, 4096, 0.9);
-  return new File([jpg], `${base}.jpg`, { type: 'image/jpeg' });
+  if (kind === 'jpeg') return scrubJpeg(b) ? new File([b], `${base}.jpg`, { type: 'image/jpeg' }) : null;
+  const png = stripPng(b);
+  return png ? new File([png], `${base}.png`, { type: 'image/png' }) : null;
 }
 
 const ascii = (b, start, n) => String.fromCharCode(...b.subarray(start, start + n));
@@ -987,26 +1439,150 @@ function stripPng(b) {
 
 function extOf(file) {
   const fromType = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif' }[file.type];
-  return fromType || (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+  return fromType || (file.name?.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
 }
 
-// 上传原图（原始尺寸，不压缩）+ 缩略图
-async function uploadPhoto(p) {
-  const key = `${state.boardId}/${uid()}`;
-  const src = `${key}.${extOf(p.file)}`;
-  const thumb = `${key}.thumb.jpg`;
-  const bucket = sb.storage.from(BUCKET);
-  await must(bucket.upload(src, p.file, { contentType: p.file.type || 'image/jpeg', cacheControl: '31536000', upsert: false }));
+/* ---------- 上传 ----------
+   用 XMLHttpRequest 直接传到 Supabase Storage（和 supabase-js 的 upload 发的是一样的请求），
+   这样能知道传了多少（进度）。万一这种方式传不了（网络抖了一下、浏览器不让），就用 supabase-js 再传一次。 */
+async function putFile(bucket, path, blob, onProgress, signal) {
   try {
-    await must(bucket.upload(thumb, p.thumbBlob, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false }));
+    await xhrPut(bucket, path, blob, onProgress, signal);
   } catch (e) {
-    await bucket.remove([src]);
-    throw e;
+    if (e.name === 'AbortError' || signal?.aborted) throw e;
+    if (e.status) throw e; // 服务器明确拒绝了（权限、太大、格式不对……）：换个方式也一样
+    const { error } = await sb.storage.from(bucket).upload(path, blob, { contentType: blob.type || 'image/jpeg', cacheControl: '31536000', upsert: false });
+    if (error && !/already exists|Duplicate/i.test(error.message || '')) throw error; // 已经存在 = 刚才其实传上去了
+    onProgress(1);
   }
-  return { src, thumb };
 }
 
-// 删图片文件：如果还有别的餐厅在用（比如解绑后对方那份复制品），就留着
+async function xhrPut(bucket, path, blob, onProgress, signal) {
+  const { data } = await sb.auth.getSession(); // 过期了会自动换新的
+  const token = data?.session?.access_token;
+  if (!token) throw new Error('没有登录信息');
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${String(cfg.supabaseUrl).replace(/\/+$/, '')}/storage/v1/object/${bucket}/${path}`);
+    xhr.setRequestHeader('apikey', cfg.supabaseAnonKey);
+    xhr.setRequestHeader('authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('x-upsert', 'false');
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) onProgress(Math.min(1, e.loaded / e.total)); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) { onProgress(1); resolve(); return; }
+      let msg = `上传失败（${xhr.status}）`;
+      try { const j = JSON.parse(xhr.responseText); msg = j.message || j.error || msg; } catch { /* 不是 JSON */ }
+      const err = new Error(msg);
+      err.status = xhr.status;
+      reject(err);
+    };
+    xhr.onerror = () => reject(new Error('Failed to fetch'));
+    xhr.onabort = () => { const e = new Error('aborted'); e.name = 'AbortError'; reject(e); };
+    if (signal) {
+      if (signal.aborted) { xhr.abort(); return; }
+      signal.addEventListener('abort', () => xhr.abort(), { once: true });
+    }
+    const body = new FormData();
+    body.append('cacheControl', '31536000');
+    body.append('', blob);
+    xhr.send(body);
+  });
+}
+
+const isBusy = (p) => ['processing', 'queued', 'uploading'].includes(p.status);
+const uploadsIdle = (f) => !f.photos.some(isBusy);
+
+// 排队上传：同时最多传 UPLOADS_AT_ONCE 张
+function pumpUploads(f) {
+  if (form !== f) return;
+  let running = f.photos.filter((p) => p.status === 'uploading').length;
+  for (const p of f.photos) {
+    if (running >= UPLOADS_AT_ONCE) break;
+    if (p.status === 'queued') { running++; startUpload(f, p); }
+  }
+}
+
+async function startUpload(f, p) {
+  p.status = 'uploading';
+  p.progress = 0;
+  p.ctrl = new AbortController();
+  const key = `${f.boardId}/${uid()}`; // 每次都用新名字（重试时不会撞上没删干净的旧文件）
+  const src = `${key}.${extOf(p.photoBlob)}`;
+  const thumb = `${key}.thumb.jpg`;
+  const total = p.photoBlob.size + p.thumbBlob.size || 1;
+  let a = 0;
+  let b = 0;
+  const show = () => { p.progress = (a + b) / total; soon(() => { updateSlot(p); renderPhotoProgress(); }); };
+  updateSlot(p);
+  renderPhotoProgress();
+  try {
+    await Promise.all([
+      putFile(BUCKET, src, p.photoBlob, (x) => { a = x * p.photoBlob.size; show(); }, p.ctrl.signal),
+      putFile(BUCKET, thumb, p.thumbBlob, (x) => { b = x * p.thumbBlob.size; show(); }, p.ctrl.signal),
+    ]);
+    if (p.status !== 'uploading') { removeFiles([src, thumb]); return; } // 传完之前就被删掉了
+    Object.assign(p, { src, thumb, status: 'done', progress: 1 });
+  } catch (e) {
+    p.ctrl?.abort(); // 两个文件一起传的：一个失败了，另一个也停下
+    removeFiles([src, thumb]); // 传了一半的删掉
+    if (p.status !== 'uploading') return;
+    console.error(e);
+    p.status = 'error';
+    p.error = errMsg(e);
+  } finally {
+    p.ctrl = null;
+  }
+  if (form === f) {
+    f.justDone = true;
+    updateSlot(p);
+    renderPhotoProgress();
+    pumpUploads(f);
+  }
+}
+
+function removeFiles(paths) {
+  const list = paths.filter(Boolean);
+  if (list.length) sb.storage.from(BUCKET).remove(list).catch(() => {});
+}
+
+// 编辑框没保存就关了：正在传的停下，已经传上去的删掉
+function discardUploads(f) {
+  f.photos.forEach((p) => {
+    if (p.kind !== 'new') return;
+    p.ctrl?.abort();
+    if (p.status === 'done') removeFiles([p.src, p.thumb]);
+    p.status = 'removed';
+    if (p.preview) URL.revokeObjectURL(p.preview);
+  });
+}
+
+function removePhoto(key) {
+  const i = form.photos.findIndex((p) => p.key === key);
+  if (i < 0) return;
+  const [p] = form.photos.splice(i, 1);
+  if (p.kind === 'old') form.removed.push({ src: p.src, thumb: p.thumb }); // 保存以后才删文件
+  else {
+    p.ctrl?.abort();
+    if (p.status === 'done') removeFiles([p.src, p.thumb]);
+    p.status = 'removed';
+    if (p.preview) URL.revokeObjectURL(p.preview);
+  }
+  renderPhotoSlots();
+  pumpUploads(form);
+}
+
+function retryPhoto(key) {
+  const p = form.photos.find((x) => x.key === key);
+  if (!p || p.status !== 'error') return;
+  p.status = 'queued';
+  p.progress = 0;
+  form.justDone = true;
+  updateSlot(p);
+  renderPhotoProgress();
+  pumpUploads(form);
+}
+
+// 删图片文件：如果还有别的标签在用（比如解绑后对方那份复制品），就留着
 async function removePhotoFiles(photos) {
   for (const p of photos) {
     try {
@@ -1019,10 +1595,120 @@ async function removePhotoFiles(photos) {
   }
 }
 
+/* ---------- 添加页：长按图片拖动排序 ----------
+   手机上按住一张图约 0.3 秒，它会放大浮起来，这时拖到想要的位置，别的图自动让开；松手缩回去落到新位置。
+   电脑上按住鼠标直接拖。排在第一张的是封面。 */
+function onPhotoDown(e) {
+  if (!form || photoDrag || form.photos.length < 2) return;
+  const slot = e.target.closest('.photo-slot');
+  if (!slot || e.target.closest('button') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  photoDrag = {
+    slot, pid: e.pointerId, touch: e.pointerType !== 'mouse',
+    x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, active: false, timer: 0,
+  };
+  slot.classList.add('pressing'); // 按下去先轻轻缩一点
+  photoDrag.timer = setTimeout(startPhotoDrag, photoDrag.touch ? 300 : 180);
+  window.addEventListener('pointermove', onPhotoMove);
+  window.addEventListener('pointerup', onPhotoUp);
+  window.addEventListener('pointercancel', onPhotoCancel);
+}
+
+function onPhotoMove(e) {
+  const d = photoDrag;
+  if (!d || e.pointerId !== d.pid) return;
+  d.x = e.clientX;
+  d.y = e.clientY;
+  if (!d.active) {
+    const dist = Math.hypot(d.x - d.x0, d.y - d.y0);
+    if (!d.touch && dist > 5) startPhotoDrag();
+    else if (d.touch && dist > 10) endPhotoDrag(false); // 手指一按就动：是在滑动页面，不是排序
+    return;
+  }
+  e.preventDefault();
+  movePhotoDrag();
+}
+
+function startPhotoDrag() {
+  const d = photoDrag;
+  if (!d || d.active || !d.slot.isConnected) return;
+  d.active = true;
+  d.slots = $$('#photoSlots .photo-slot');
+  d.cells = d.slots.map((s) => s.getBoundingClientRect()); // 每个格子原来的位置
+  d.from = d.slots.indexOf(d.slot);
+  d.to = d.from;
+  d.slot.classList.remove('pressing');
+  d.slot.classList.add('lifted'); // 放大浮起来
+  $('#photoSlots').classList.add('sorting');
+  navigator.vibrate?.(10);
+  movePhotoDrag();
+}
+
+function movePhotoDrag() {
+  const d = photoDrag;
+  d.slot.style.translate = `${d.x - d.x0}px ${d.y - d.y0}px`;
+  // 手指离哪个格子的中心最近，就排到哪个位置
+  let best = d.to;
+  let bestDist = Infinity;
+  d.cells.forEach((c, i) => {
+    const dist = Math.hypot(d.x - (c.left + c.width / 2), d.y - (c.top + c.height / 2));
+    if (dist < bestDist) { bestDist = dist; best = i; }
+  });
+  if (best !== d.to) {
+    d.to = best;
+    shiftPhotos();
+  }
+}
+
+// 别的图滑到新顺序里自己的位置；排在第一的显示「封面」
+function shiftPhotos() {
+  const d = photoDrag;
+  const order = d.slots.map((_, i) => i).filter((i) => i !== d.from);
+  order.splice(d.to, 0, d.from);
+  order.forEach((orig, pos) => {
+    const s = d.slots[orig];
+    s.classList.toggle('is-cover', pos === 0);
+    if (orig === d.from) return;
+    const a = d.cells[orig];
+    const b = d.cells[pos];
+    s.style.translate = `${b.left - a.left}px ${b.top - a.top}px`;
+  });
+}
+
+function onPhotoUp(e) { if (photoDrag && e.pointerId === photoDrag.pid) endPhotoDrag(true); }
+function onPhotoCancel(e) { if (photoDrag && e.pointerId === photoDrag.pid) endPhotoDrag(false); }
+
+function endPhotoDrag(commit) {
+  const d = photoDrag;
+  photoDrag = null;
+  clearTimeout(d.timer);
+  window.removeEventListener('pointermove', onPhotoMove);
+  window.removeEventListener('pointerup', onPhotoUp);
+  window.removeEventListener('pointercancel', onPhotoCancel);
+  d.slot.classList.remove('pressing');
+  if (!d.active) return;
+  if (!commit) { d.to = d.from; shiftPhotos(); }
+  // 拖着的那张落到新位置，同时缩回原来的大小
+  const a = d.cells[d.from];
+  const b = d.cells[d.to];
+  d.slot.classList.add('dropping');
+  d.slot.classList.remove('lifted');
+  d.slot.style.translate = `${b.left - a.left}px ${b.top - a.top}px`;
+  const f = form;
+  setTimeout(() => {
+    $('#photoSlots').classList.remove('sorting');
+    if (!f || form !== f) return;
+    if (d.to !== d.from) {
+      const [p] = f.photos.splice(d.from, 1);
+      f.photos.splice(d.to, 0, p);
+    }
+    renderPhotoSlots();
+  }, reduceMotion() ? 0 : 240);
+}
+
 function addDetailField(text = '', focus = true) {
   const wrap = document.createElement('div');
   wrap.className = 'detail-field';
-  wrap.innerHTML = `<textarea rows="3" maxlength="${MAX_DETAIL}" placeholder="写点什么：推荐菜、环境、那天发生的小事…"></textarea>`
+  wrap.innerHTML = `<textarea rows="3" maxlength="${MAX_DETAIL}" placeholder="写点什么：推荐、环境、那天发生的小事…"></textarea>`
     + '<button type="button" class="icon-btn" data-rm-detail aria-label="删掉这条细节">×</button>'
     + `<span class="count">0/${MAX_DETAIL}</span>`;
   const ta = $('textarea', wrap);
@@ -1039,56 +1725,61 @@ function updateDetailEmpty() {
 
 async function submitEditor(e) {
   e.preventDefault();
-  const f = $('#editForm');
-  const name = f.elements.name.value.trim();
+  const f = form;
+  if (!f) return;
+  const el = $('#editForm');
+  const name = el.elements.name.value.trim();
   if (!name) {
     toast('先写个名称', true);
-    f.elements.name.focus();
+    el.elements.name.focus();
     return;
   }
   const details = $$('#detailFields textarea').map((t) => t.value.trim().slice(0, MAX_DETAIL)).filter(Boolean);
   const btn = $('#editSubmit');
   await busy(btn, async () => {
-    const fresh = form.photos.filter((p) => p.kind === 'new');
-    const uploaded = [];
     try {
-      for (const [i, p] of fresh.entries()) {
-        btn.textContent = `上传图片 ${i + 1}/${fresh.length}…`;
-        uploaded.push(Object.assign(p, await uploadPhoto(p)));
+      // 图片还没传完：等一等（按钮上写着传到第几张）
+      while (!uploadsIdle(f)) {
+        const fresh = f.photos.filter((p) => p.kind === 'new');
+        btn.textContent = `等图片传完…（${fresh.filter((p) => p.status === 'done').length}/${fresh.length}）`;
+        await sleep(150);
+        if (form !== f) return;
+      }
+      const failed = f.photos.filter((p) => p.status === 'error').length;
+      if (failed) {
+        toast(`有 ${failed} 张图没传上去：点图片上的 ⟳ 再试，或者删掉它`, true);
+        return;
       }
       btn.textContent = '保存中…';
-      const photos = form.photos.map((p) => ({ src: p.src, thumb: p.thumb }));
-      if (form.id) {
-        await must(sb.from('restaurants').update({ name, details, photos }).eq('id', form.id));
-      } else {
-        await must(sb.from('restaurants').insert({ board_id: state.boardId, region, name, details, photos }));
+      const photos = f.photos.map((p) => ({ src: p.src, thumb: p.thumb }));
+      const rows = f.id
+        ? await must(sb.from('restaurants').update({ name, details, photos }).eq('id', f.id).select())
+        : await must(sb.from('restaurants').insert({ board_id: f.boardId, list_id: f.listId, name, details, photos }).select());
+      const row = rows?.[0];
+      if (!row) throw new Error('这个已经被删掉了');
+      f.saved = true;
+      putRow(row);
+      closeSheet($('#editDialog'));
+      toast(f.id ? '已保存' : `「${name}」放进待评区了`);
+      renderAll();
+      if (f.removed.length) removePhotoFiles(f.removed);
+      if (!f.id) {
+        $('#pool').scrollIntoView({ behavior: 'smooth', block: 'center' });
+        animateIn([$(`#pool .chip[data-id="${CSS.escape(row.id)}"]`)], { y: 0, scale: 0.6, duration: 460 });
       }
-    } catch (err) {
-      // 存失败了：刚传上去的图删掉，不留垃圾
-      if (uploaded.length) await sb.storage.from(BUCKET).remove(uploaded.flatMap((p) => [p.src, p.thumb]));
-      uploaded.forEach((p) => { p.kind = 'new'; delete p.src; delete p.thumb; });
+    } finally {
       btn.textContent = '完成';
-      throw err;
     }
-    const wasNew = !form.id;
-    const removed = form.removed;
-    form.photos.forEach((p) => p.kind === 'new' && URL.revokeObjectURL(p.preview));
-    closeSheet($('#editDialog'));
-    btn.textContent = '完成';
-    toast(wasNew ? `「${name}」放进待评区了` : '已保存');
-    await loadAll();
-    if (removed.length) removePhotoFiles(removed);
-    if (wasNew) $('#pool').scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
 }
 
 /* ---------- 编辑模式（拖动排序） ---------- */
 async function enterEdit() {
-  if (!isMember() || editing) return;
+  if (!canEdit() || editing) return;
   closeAllSheets();
-  $('#regionMenu').hidden = true;
-  await loadAll(); // 先拿最新的待评区（另一个人可能刚加了餐厅）
-  if (!isMember()) return;
+  closeMenus();
+  await refreshRestaurants().catch((e) => console.warn(e)); // 先拿最新的待评区（另一个人可能刚加了）
+  if (!canEdit()) return;
   const ids = poolItems().map((r) => r.id);
   editing = { ids, pending: new Map(ids.map((id) => [id, null])) };
   document.body.classList.add('editing');
@@ -1112,8 +1803,8 @@ async function finishEdit() {
   await busy($('#doneBtn'), async () => {
     const n = await must(sb.rpc('save_ranking', { items }));
     exitEdit();
-    toast(n < items.length ? `保存了 ${n} 家（有 ${items.length - n} 家刚被删掉了）` : `排好了 ${n} 家`);
-    await loadAll();
+    toast(n < items.length ? `保存了 ${n} 个（有 ${items.length - n} 个刚被删掉了）` : `排好了 ${n} 个`);
+    await refreshRestaurants();
     animateBoard();
   });
 }
@@ -1370,7 +2061,7 @@ async function submitAuth(e) {
   });
 }
 
-/* ---------- 账户 ---------- */
+/* ---------- 账户（点右上角的自己）：头像、昵称、统计、我的链接 ---------- */
 function openAccount() {
   if (!state.me) return openAuth('login');
   closeAllSheets();
@@ -1381,15 +2072,17 @@ function openAccount() {
 
 const CAMERA_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 5.5h2.2l1.1-1.7h4.4l1.1 1.7h2.2v7h-11z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8.9" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
-// 某个人的统计：在 TA 自己那份榜单（rows）里，TA 添加了几家（分地区）、排了几家
-function statsHtml(rows, p, rankedLabel) {
+// 某个人的统计：在一个库（rows）里，TA 添加了几个（多份榜单的话分开写）、排了几个
+function statsHtml(rows, p, { lists = [], rankedLabel = 'TA 排过的', totalLabel = '一共添加过的' } = {}) {
   const added = rows.filter((r) => r.created_by === p.id);
-  const perRegion = Object.keys(REGIONS).map((k) => `<span>${REGIONS[k]}</span><b>${added.filter((r) => r.region === k).length}</b>`).join('');
+  const perList = lists.length > 1
+    ? lists.map((l) => `<span>${esc(l.name)}</span><b>${added.filter((r) => r.list_id === l.id).length}</b>`).join('')
+    : '';
   const ranked = rows.filter((r) => r.ranked_by === p.id).length;
   return `<div class="acct-stats">
       <div class="big">${added.length}</div>
-      <div class="muted small">一共添加过的评价</div>
-      <div class="rows">${perRegion}<span>${esc(rankedLabel)}</span><b>${ranked}</b></div>
+      <div class="muted small">${esc(totalLabel)}</div>
+      <div class="rows">${perList}<span>${esc(rankedLabel)}</span><b>${ranked}</b></div>
     </div>`;
 }
 
@@ -1419,7 +2112,7 @@ function renderAccount() {
       </div>
       <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
     </div>
-    ${statsHtml(state.myRestaurants, me, '我排过的')}
+    ${statsHtml(state.myRestaurants, me, { lists: listsOf(me.board_id), rankedLabel: '我排过的' })}
     <div class="acct-link">
       <div class="acct-link-main">
         <p class="muted small">我的链接（到此一游Oo）：</p>
@@ -1427,17 +2120,11 @@ function renderAccount() {
       </div>
       <button type="button" class="ghost small-btn" data-act="copylink">复制</button>
     </div>
-    <div class="acct-actions">
-      <button type="button" class="ghost" data-act="password">改密码</button>
-      <button type="button" class="ghost" data-act="export">导出备份</button>
-      <button type="button" data-act="logout">退出登录</button>
-    </div>
-    <p class="acct-foot">${others.length
-      ? `<button type="button" class="link" data-act="unbind">已绑定 ${esc(others.map(displayName).join('、'))}，取消绑定</button>`
-      : '没有和其他人绑定'}</p>`;
+    <button type="button" class="ghost block acct-settings" data-act="settings">设置（榜单、评论、密码、备份、退出）</button>
+    <p class="acct-foot">${others.length ? `和 ${esc(others.map(displayName).join('、'))} 共用一个榜单` : '没有和其他人绑定'}</p>`;
 }
 
-/* ---------- 别人的统计：点「xxx 的榜单」旁边的头像 ---------- */
+/* ---------- 别人的统计：点「xxx 的榜单」（或世间万物）旁边的头像，看 TA 在这份榜单里的统计 ---------- */
 function openProfile(id) {
   if (!profileOf(id)) return;
   closeAllSheets();
@@ -1448,11 +2135,13 @@ function openProfile(id) {
 
 function renderProfile() {
   const p = profileOf(profileId);
-  // 统计要用这个人自己那份榜单：一般就是正在看的这份
-  const rows = p && p.board_id === state.boardId ? state.restaurants
-    : p && state.me && p.board_id === state.me.board_id ? state.myRestaurants : null;
-  if (!p || !rows) { closeSheet($('#profileDialog')); return; }
+  // 只有正在看的这份榜单里的人才有统计（世间万物的统计只有成员能看到：别人根本进不来）
+  if (!p || !membersOf().some((m) => m.id === p.id)) { closeSheet($('#profileDialog')); return; }
+  const closed = isClosed();
   const partnersOf = state.profiles.filter((x) => x.board_id === p.board_id && x.id !== p.id);
+  const foot = closed
+    ? `${esc(boardOf().name)}的成员：${esc(membersOf().map(displayName).join('、'))}`
+    : partnersOf.length ? `和 ${esc(partnersOf.map(displayName).join('、'))} 共用这份榜单` : '没有和其他人绑定';
   $('#profileBody').innerHTML = `
     <div class="sheet-head">
       <div class="acct-head">
@@ -1464,8 +2153,11 @@ function renderProfile() {
       </div>
       <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
     </div>
-    ${statsHtml(rows, p, 'TA 排过的')}
-    <p class="acct-foot">${partnersOf.length ? `和 ${esc(partnersOf.map(displayName).join('、'))} 共用这份榜单` : '没有和其他人绑定'}</p>`;
+    ${statsHtml(state.restaurants, p, {
+    lists: listsOf(state.boardId),
+    totalLabel: closed ? `在${boardOf().name}里添加过的` : '一共添加过的',
+  })}
+    <p class="acct-foot">${foot}</p>`;
 }
 
 /* ---------- 昵称 ---------- */
@@ -1497,11 +2189,8 @@ async function saveNickname(e) {
 /* ---------- 头像：点账户里的头像换一张 ---------- */
 // 从图片正中间裁一个正方形，缩成 size×size 的 JPG（画布不会带上原图的位置等附加信息）
 async function squareJpeg(file, size, quality) {
-  const url = URL.createObjectURL(file);
+  const img = await loadImage(file);
   try {
-    const img = new Image();
-    img.src = url;
-    await img.decode();
     const w = img.naturalWidth;
     const h = img.naturalHeight;
     const side = Math.min(w, h);
@@ -1514,9 +2203,9 @@ async function squareJpeg(file, size, quality) {
     ctx.fillRect(0, 0, out, out);
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, out, out);
-    return await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', quality));
+    return await canvasBlob(c, quality);
   } finally {
-    URL.revokeObjectURL(url);
+    URL.revokeObjectURL(img.src);
   }
 }
 
@@ -1535,7 +2224,7 @@ async function changeAvatar(file) {
     const path = `${me.id}/${uid()}.jpg`;
     const bucket = sb.storage.from(AVATAR_BUCKET);
     const up = await bucket.upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false });
-    if (up.error) throw (/Bucket not found/i.test(up.error.message || '') ? new Error(UPGRADE_HINT) : up.error);
+    if (up.error) throw (/Bucket not found/i.test(up.error.message || '') ? new Error(FRIENDS_HINT) : up.error);
     try {
       await must(sb.from('profiles').update({ avatar: path }).eq('id', me.id));
     } catch (e) {
@@ -1565,10 +2254,9 @@ async function copyLink() {
   toast(copied ? '链接复制好了，发给朋友吧' : '没能自动复制，链接已经选中，长按复制一下', !copied);
 }
 
-/* ---------- 改密码 ---------- */
+/* ---------- 改密码（设置里点开） ---------- */
 function openPassword() {
   if (!state.me) return openAuth('login');
-  closeAllSheets();
   const f = $('#passwordForm');
   f.reset();
   f.elements.username.value = state.me.username; // 让浏览器记住的密码跟着更新
@@ -1614,9 +2302,351 @@ async function submitPassword(e) {
   });
 }
 
+/* ---------- 设置（右下角）：编辑榜单、管理评论、改密码、导出备份、解绑、退出登录 ----------
+   一个弹窗里分三页：main（目录）、lists（编辑榜单）、comments（管理评论），点一下滑进下一页，‹ 返回 */
+function openSettings(view = 'main') {
+  if (!state.me) return openAuth('login', '登录后才能用设置');
+  closeMenus();
+  settingsView = view;
+  listEditing = null;
+  renderSettings();
+  openSheet($('#settingsDialog'));
+  $('#settingsDialog').scrollTop = 0;
+  loadMyComments(); // 在后台拿自己写过的评论（目录上显示条数）
+}
+
+function setSettingsView(view) {
+  const back = view === 'main';
+  settingsView = view;
+  listEditing = null;
+  if (settingsData) { settingsData.editingId = null; }
+  renderSettings();
+  $('#settingsDialog').scrollTop = 0;
+  animateIn([$('#settingsBody')], { x: back ? -24 : 24, y: 0, duration: 300 });
+}
+
+function renderSettings() {
+  if (!state.me) return;
+  const body = $('#settingsBody');
+  // 正在打字的时候重新画，别把字弄丢
+  const typedList = $('#listRenameForm')?.elements.name.value;
+  if (listEditing && typedList != null) listEditing.text = typedList;
+  const typedNew = $('#listAddForm')?.elements.name.value;
+  const typedCm = $('#cmEditForm')?.elements.body.value;
+  if (settingsData?.editingId && typedCm != null) settingsData.editText = typedCm;
+  if (settingsView === 'lists') body.innerHTML = settingsListsHtml(typedNew || '');
+  else if (settingsView === 'comments') body.innerHTML = settingsCommentsHtml();
+  else body.innerHTML = settingsMainHtml();
+}
+
+function settingsHead(title, back = true) {
+  return `<div class="sheet-head set-head">
+      ${back ? `<button type="button" class="back-btn" data-act="set-back">${BACK_ICON}<span>设置</span></button>` : ''}
+      <h2 id="settingsTitle">${esc(title)}</h2>
+      <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+    </div>`;
+}
+
+function settingsMainHtml() {
+  const me = state.me;
+  const lists = listsOf(me.board_id);
+  const others = partners();
+  const n = settingsData && !settingsData.loading && !settingsData.error ? `${settingsData.mine.length} 条` : '';
+  return `${settingsHead('设置', false)}
+    <p class="set-group">榜单</p>
+    <div class="set-list">
+      <button type="button" class="set-row" data-act="set-lists"><span class="set-name">编辑榜单</span>`
+      + `<span class="set-val">${esc(lists.map((l) => l.name).join('、') || '还没有')}</span>${CHEVRON}</button>
+    </div>
+    <p class="set-group">留言</p>
+    <div class="set-list">
+      <button type="button" class="set-row" data-act="set-comments"><span class="set-name">管理评论</span><span class="set-val">${n}</span>${CHEVRON}</button>
+    </div>
+    <p class="set-group">账户</p>
+    <div class="set-list">
+      <button type="button" class="set-row" data-act="password"><span class="set-name">改密码</span>${CHEVRON}</button>
+      <button type="button" class="set-row" data-act="export"><span class="set-name">导出备份</span><span class="set-val">下载一份 JSON</span></button>
+      ${others.length ? `<button type="button" class="set-row" data-act="unbind"><span class="set-name">取消和 ${esc(others.map(displayName).join('、'))} 的绑定</span></button>` : ''}
+      <button type="button" class="set-row danger-row" data-act="logout"><span class="set-name">退出登录</span></button>
+    </div>
+    <p class="set-foot">登录的账号：${esc(me.username)}</p>`;
+}
+
+function settingsListsHtml(typedNew = '') {
+  const lists = listsOf(state.me.board_id);
+  const count = (id) => state.myRestaurants.filter((r) => r.list_id === id).length;
+  const others = partners();
+  const rows = lists.map((l) => (listEditing?.id === l.id
+    ? `<form class="set-row set-edit" id="listRenameForm" data-id="${esc(l.id)}" novalidate>
+        <input name="name" maxlength="${MAX_LIST}" value="${esc(listEditing.text ?? l.name)}" aria-label="榜单的新名字" autocomplete="off" enterkeyhint="done">
+        <button type="submit" class="primary small-btn" id="listRenameSubmit">保存</button>
+        <button type="button" class="ghost small-btn" data-act="list-rename-cancel">取消</button>
+      </form>`
+    : `<div class="set-row static">
+        <span class="set-name">${esc(l.name)}</span><span class="set-val">${count(l.id)} 个</span>
+        <button type="button" class="ghost small-btn" data-act="list-rename" data-id="${esc(l.id)}">改名</button>
+        <button type="button" class="danger small-btn" data-act="list-delete" data-id="${esc(l.id)}"${lists.length < 2 ? ' disabled title="至少要留一份榜单"' : ''}>删除</button>
+      </div>`)).join('');
+  return `${settingsHead('编辑榜单')}
+    <div class="set-list">${rows || '<p class="empty-note">还没有榜单</p>'}</div>
+    <form class="set-add" id="listAddForm" novalidate>
+      <input name="name" maxlength="${MAX_LIST}" value="${esc(typedNew)}" placeholder="新榜单的名字，比如 Montreal、奶茶、电影" aria-label="新榜单的名字" autocomplete="off" enterkeyhint="done">
+      <button type="submit" class="ghost small-btn" id="listAddSubmit">添加</button>
+    </form>
+    <p class="set-note">删除一份榜单，里面的标签、图片和别人的投票会一起删掉，不能恢复${others.length ? `；和你绑定的 ${esc(others.map(displayName).join('、'))} 也会一起没了这份榜单` : ''}。至少要留一份。</p>`;
+}
+
+// 某条留言在哪份榜单上
+function whereOf(boardId) {
+  if (state.me && boardId === state.me.board_id) return '我的榜单';
+  if (isClosed(boardId)) return boardOf(boardId).name;
+  const t = boardTitle(boardId);
+  return t ? `${t} 的榜单` : '某份榜单';
+}
+
+function settingsCommentsHtml() {
+  const d = settingsData;
+  const head = settingsHead('管理评论');
+  if (!d || d.loading) return `${head}<p class="empty-note">加载中…</p>`;
+  if (d.error) return `${head}<p class="empty-note">加载失败：${esc(d.error)}</p>`;
+  if (!d.mine.length) return `${head}<p class="empty-note">还没有写过评论。去别人的榜单下面「锐评锐评」吧</p>`;
+  const list = [...d.mine].sort(newestFirst);
+  const n = d.selected.size;
+  const allOn = n === list.length;
+  const byIdAll = new Map(d.all.map((c) => [c.id, c]));
+  const items = list.map((c) => {
+    const on = d.selected.has(c.id);
+    const parent = c.parent_id ? byIdAll.get(c.parent_id) : null;
+    const replies = descendantsOf(c.id, d.all).length;
+    const body = d.editingId === c.id
+      ? `<form class="c-form cm-form" id="cmEditForm" data-id="${esc(c.id)}" novalidate>
+          <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" aria-label="改评论">${esc(d.editText ?? c.body)}</textarea>
+          <div class="c-form-foot">
+            <span class="count">${(d.editText ?? c.body).length}/${MAX_COMMENT}</span>
+            <button type="button" class="ghost small-btn" data-act="cm-edit-cancel">取消</button>
+            <button type="submit" class="primary small-btn" id="cmEditSubmit">保存</button>
+          </div>
+        </form>`
+      : `<p class="cm-body">${parent ? `<span class="c-to">回复 @${esc(nameOf(parent.author_id))}：</span>` : ''}${esc(c.body)}${isEdited(c) ? '<i class="c-edited">（已编辑）</i>' : ''}</p>
+        <div class="c-actions">
+          <button type="button" class="link" data-act="cm-edit" data-id="${esc(c.id)}">编辑</button>
+          <button type="button" class="link" data-act="cm-delete-one" data-id="${esc(c.id)}">删除</button>
+          <button type="button" class="link" data-act="cm-go" data-id="${esc(c.id)}">去看看</button>
+          ${replies ? `<span class="muted small">有 ${replies} 条回复</span>` : ''}
+        </div>`;
+    return `<div class="cm-item${on ? ' on' : ''}" data-id="${esc(c.id)}">
+        <label class="cm-check"><input type="checkbox" data-cm="${esc(c.id)}"${on ? ' checked' : ''} aria-label="选中这条"></label>
+        <div class="cm-main">
+          <p class="cm-meta">${esc(whereOf(c.board_id))} · ${esc(shortDate(c.created_at))}</p>
+          ${body}
+        </div>
+      </div>`;
+  }).join('');
+  return `${head}
+    <div class="cm-bar">
+      <label class="cm-all"><input type="checkbox" id="cmAll"${allOn ? ' checked' : ''}> 全选</label>
+      <span class="muted small">${n ? `已选 ${n} 条` : `一共 ${list.length} 条`}</span>
+      <button type="button" class="danger small-btn" data-act="cm-delete"${n ? '' : ' disabled'}>删除所选</button>
+    </div>
+    <div class="cm-list">${items}</div>`;
+}
+
+// 自己写过的所有评论（和这些评论所在榜单上的全部留言，用来算「删了会连带删几条回复」）
+async function loadMyComments() {
+  if (!state.me) return;
+  const d = settingsData || (settingsData = { loading: true, mine: [], all: [], selected: new Set(), editingId: null, editText: null });
+  try {
+    const mine = await must(sb.from('comments').select('*').eq('author_id', state.me.id));
+    const boards = [...new Set(mine.map((c) => c.board_id))];
+    const all = boards.length ? await must(sb.from('comments').select('id,parent_id,board_id,author_id').in('board_id', boards)) : [];
+    if (settingsData !== d) return; // 设置已经关了
+    const ids = new Set(mine.map((c) => c.id));
+    Object.assign(d, { loading: false, error: null, mine, all, selected: new Set([...d.selected].filter((id) => ids.has(id))) });
+    if (d.editingId && !ids.has(d.editingId)) d.editingId = null;
+  } catch (e) {
+    console.error(e);
+    if (settingsData !== d) return;
+    Object.assign(d, { loading: false, error: errMsg(e) });
+  }
+  if ($('#settingsDialog').open) renderSettings();
+}
+
+// 一条留言下面所有的回复（回复的回复也算）
+function descendantsOf(id, all) {
+  const out = [];
+  const walk = (pid) => all.filter((c) => c.parent_id === pid).forEach((c) => { out.push(c); walk(c.id); });
+  walk(id);
+  return out;
+}
+
+async function deleteMyComments(ids, btn) {
+  const d = settingsData;
+  if (!ids.length) return;
+  const gone = new Set();
+  ids.forEach((id) => descendantsOf(id, d.all).forEach((c) => { if (!ids.includes(c.id)) gone.add(c.id); }));
+  const extra = gone.size ? `\n\n回复它们的 ${gone.size} 条留言也会一起删掉。` : '';
+  if (!confirm(`删除${ids.length > 1 ? `选中的 ${ids.length} 条评论` : '这条评论'}？${extra}\n删了就不能恢复。`)) return;
+  await busy(btn, async () => {
+    await must(sb.from('comments').delete().in('id', ids));
+    toast(`删掉了 ${ids.length} 条`);
+    ids.forEach((id) => d.selected.delete(id));
+    await loadMyComments();
+    refreshComments();
+  });
+}
+
+async function saveMyComment(e) {
+  e.preventDefault();
+  const d = settingsData;
+  const id = e.target.dataset.id;
+  const body = e.target.elements.body.value.trim();
+  if (!body) { toast('先写点什么', true); return; }
+  await busy($('#cmEditSubmit'), async () => {
+    const rows = await must(sb.from('comments').update({ body }).eq('id', id).select());
+    d.editingId = null;
+    d.editText = null;
+    if (!rows.length) toast('评论已消失', true); else toast('改好了');
+    await loadMyComments();
+    refreshComments();
+  });
+}
+
+// 「去看看」：关掉设置，换到那份榜单，滚到那条评论
+function goComment(id) {
+  const c = settingsData?.mine.find((x) => x.id === id);
+  if (!c) return;
+  commentFocus = c.id;
+  closeSheet($('#settingsDialog'));
+  if (c.board_id === state.boardId) focusComment();
+  else goToBoard(c.board_id);
+}
+
+function focusComment() {
+  const id = commentFocus;
+  commentFocus = null;
+  const el = id && $(`#comments .c-item[data-id="${CSS.escape(id)}"]`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1800);
+}
+
+/* ---------- 榜单：添加（左上角下拉框、设置里）、改名、删除 ---------- */
+function openListDialog() {
+  if (!state.me) return openAuth('login', '登录后才能添加榜单');
+  if (!isOwn()) return;
+  closeMenus();
+  const f = $('#listForm');
+  f.reset();
+  $('#listMsg').textContent = '';
+  openSheet($('#listDialog'));
+  setTimeout(() => f.elements.name.focus(), 50);
+}
+
+async function createList(raw) {
+  const name = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!name) throw new Error('先写个名字');
+  if ([...name].length > MAX_LIST) throw new Error(`名字最多 ${MAX_LIST} 个字`);
+  if (listsOf(state.me.board_id).some((l) => l.name.toLowerCase() === name.toLowerCase())) throw new Error('已经有一份叫这个名字的榜单了');
+  const rows = await must(sb.from('lists').insert({ board_id: state.me.board_id, name }).select());
+  const row = rows?.[0];
+  if (!row) throw new Error('没建成功，刷新一下再试');
+  state.lists.push(row);
+  return row;
+}
+
+async function submitListDialog(e) {
+  e.preventDefault();
+  const f = $('#listForm');
+  const msg = $('#listMsg');
+  msg.textContent = '';
+  await busy($('#listSubmit'), async () => {
+    let row;
+    try {
+      row = await createList(f.elements.name.value);
+    } catch (err) {
+      msg.textContent = errMsg(err);
+      return;
+    }
+    closeSheet($('#listDialog'));
+    if (isOwn()) {
+      listId = row.id;
+      wantListName = row.name;
+      rememberList();
+      renderAll();
+      window.scrollTo({ top: 0 });
+      animateBoard();
+    }
+    toast(`「${row.name}」建好了，点「添加」放第一个进去吧`);
+  });
+}
+
+async function addListInline(e) {
+  e.preventDefault();
+  const f = e.target;
+  await busy($('#listAddSubmit'), async () => {
+    const row = await createList(f.elements.name.value);
+    f.elements.name.value = '';
+    toast(`「${row.name}」建好了`);
+    renderAll();
+    animateIn([$$('#settingsBody .set-list .set-row').pop()], { y: 6 });
+  });
+}
+
+function startListRename(id) {
+  const l = state.lists.find((x) => x.id === id);
+  if (!l) return;
+  listEditing = { id, text: l.name };
+  renderSettings();
+  const input = $('#listRenameForm').elements.name;
+  input.focus();
+  input.select();
+}
+
+async function saveListRename(e) {
+  e.preventDefault();
+  const f = e.target;
+  const id = f.dataset.id;
+  const name = f.elements.name.value.replace(/\s+/g, ' ').trim();
+  const l = state.lists.find((x) => x.id === id);
+  if (!l) return;
+  if (!name) { toast('先写个名字', true); return; }
+  if (name === l.name) { listEditing = null; renderSettings(); return; }
+  if (listsOf(l.board_id).some((x) => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) { toast('已经有一份叫这个名字的榜单了', true); return; }
+  await busy($('#listRenameSubmit'), async () => {
+    const rows = await must(sb.from('lists').update({ name }).eq('id', id).select());
+    if (!rows.length) throw new Error('这份榜单刚被删掉了');
+    if (wantListName && wantListName.toLowerCase() === l.name.toLowerCase()) wantListName = rows[0].name;
+    Object.assign(l, rows[0]);
+    listEditing = null;
+    toast('改好了');
+    renderAll();
+  });
+}
+
+async function deleteList(btn) {
+  const l = state.lists.find((x) => x.id === btn.dataset.id);
+  if (!l) return;
+  const lists = listsOf(l.board_id);
+  if (lists.length < 2) { toast('至少要留一份榜单', true); return; }
+  const items = state.myRestaurants.filter((r) => r.list_id === l.id);
+  const others = partners();
+  const what = items.length ? `里面的 ${items.length} 个标签、它们的图片和别人的投票都会一起删掉，不能恢复。` : '这份榜单现在是空的。';
+  const shared = others.length ? `\n和你绑定的 ${others.map(displayName).join('、')} 也会一起没了这份榜单。` : '';
+  if (!confirm(`删除「${l.name}」？\n\n${what}${shared}`)) return;
+  await busy(btn, async () => {
+    // 先记下要删的图片（标签删掉以后就查不到了）
+    const rows = await must(sb.from('restaurants').select('photos').eq('list_id', l.id));
+    await must(sb.from('lists').delete().eq('id', l.id));
+    toast(`「${l.name}」删掉了`);
+    await loadAll();
+    removePhotoFiles(rows.flatMap((r) => r.photos || []));
+  });
+}
+
 async function unbind(btn) {
   const names = partners().map(displayName).join('、');
-  if (!confirm(`取消和 ${names} 的绑定？\n\n解绑后你们各自保留一份现在的排行，之后各记各的，互相看不到对方新加的餐厅。`)) return;
+  if (!confirm(`取消和 ${names} 的绑定？\n\n解绑后你们各自保留一份现在的排行（所有榜单都复制一份），之后各记各的，互相看不到对方新加的东西。`)) return;
   await busy(btn, async () => {
     await must(sb.rpc('unbind'));
     toast('已取消绑定');
@@ -1624,18 +2654,22 @@ async function unbind(btn) {
   });
 }
 
-// 导出自己那份榜单（就算现在正在看别人的）
+// 导出自己那个库（就算现在正在看别人的）：所有榜单和里面的标签
 function exportBackup() {
   const me = state.me;
   if (!me) return;
+  const lists = listsOf(me.board_id);
+  const listName = (id) => lists.find((l) => l.id === id)?.name || null;
   const data = {
     app: 'ruiping',
-    version: 4,
+    version: 5,
     exported_at: new Date().toISOString(),
     board_id: me.board_id,
     members: state.profiles.filter((p) => p.board_id === me.board_id).sort(byCreated).map((p) => p.username),
+    lists: lists.map((l) => ({ id: l.id, name: l.name, created_at: l.created_at })),
     restaurants: state.myRestaurants.map((r) => ({
       ...r,
+      list: listName(r.list_id),
       created_by: usernameOf(r.created_by),
       ranked_by: r.ranked_by ? usernameOf(r.ranked_by) : null,
       photo_urls: (r.photos || []).map((p) => photoUrl(p.src)),
@@ -1650,66 +2684,96 @@ function exportBackup() {
 }
 
 /* ---------- 留言（锐评锐评）：在页面最下面 ----------
-   去别人的榜单可以留一条（最多 120 字的纯文字），自己写的能改、能删；
-   自己的榜单不能评自己，别人留在你榜单上的你也删不了。点头像或名字去看留言的人的榜单。 */
+   去别人的榜单可以留很多条（每条最多 120 字的纯文字），每条下面都能回复（自己的榜单上也能回复别人）；
+   自己写的能改（改过的后面写「已编辑」）、能删（回复它的一起删掉），别人留在你榜单上的你删不了。
+   点头像或名字去看留言的人的榜单。正在回复的那条被作者删了：提示「评论已消失」。 */
 function renderComments() {
   const box = $('#comments');
-  if (!state.loaded || !state.boardId) { box.hidden = true; return; }
+  if (!state.loaded || !state.boardId || state.loadError) { box.hidden = true; return; }
   box.hidden = false;
-  const own = isMember();
-  const list = [...state.comments].sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-  const mine = state.me ? list.find((c) => c.author_id === state.me.id) : null;
-  const canWrite = !own && !mine; // 访客也显示按钮，点了先登录
-  let html = `<div class="c-head"><h3>留言</h3>${list.length ? `<span class="muted small">${list.length} 条</span>` : ''}</div>`;
+  const all = state.comments;
+  const byIdC = new Map(all.map((c) => [c.id, c]));
+  // 每条回复挂在它最上面那条留言（楼主）下面，按时间从早到晚；楼主按时间从新到旧
+  const rootOf = (c) => {
+    let x = c;
+    for (let k = 0; x.parent_id && k < 50; k++) {
+      const up = byIdC.get(x.parent_id);
+      if (!up) return null;
+      x = up;
+    }
+    return x;
+  };
+  const roots = all.filter((c) => !c.parent_id).sort(newestFirst);
+  const replies = new Map(roots.map((c) => [c.id, []]));
+  all.filter((c) => c.parent_id).forEach((c) => replies.get(rootOf(c)?.id)?.push(c));
+  const canWrite = !isOwn(); // 访客也显示按钮，点了先登录；自己的榜单不能评自己
+  let html = `<div class="c-head"><h3>留言</h3>${all.length ? `<span class="muted small">${all.length} 条</span>` : ''}</div>`;
   if (state.commentsError) {
     box.innerHTML = `${html}<p class="empty-note">${esc(state.commentsError)}</p>`;
     return;
   }
   if (canWrite) {
-    html += commentDraft && !commentDraft.id
+    html += commentDraft?.mode === 'new'
       ? commentFormHtml()
       : '<button type="button" class="ghost block c-write" data-act="comment">锐评锐评</button>';
   }
-  html += list.map((c) => (commentDraft?.id === c.id ? commentFormHtml() : commentHtml(c))).join('');
-  if (!list.length) html += `<p class="empty-note">${own ? '还没有人来锐评你的榜单' : '还没有人锐评，来做第一个'}</p>`;
+  html += roots.map((c) => threadHtml(c, replies.get(c.id).sort(byCreated), byIdC)).join('');
+  if (!roots.length) html += `<p class="empty-note">${isOwn() ? '还没有人来锐评你的榜单' : '还没有人锐评，来做第一个'}</p>`;
   box.innerHTML = html;
 }
 
-function commentHtml(c) {
+function threadHtml(root, replies, byIdC) {
+  const one = (c, isReply) => {
+    // 回复的是楼里的某条回复（不是楼主）：写上「回复 @谁」
+    const to = isReply && c.parent_id !== root.id ? byIdC.get(c.parent_id) : null;
+    const d = commentDraft;
+    const item = d?.mode === 'edit' && d.id === c.id ? commentFormHtml() : commentHtml(c, { reply: isReply, to });
+    const form = d?.mode === 'reply' && d.parentId === c.id ? commentFormHtml() : '';
+    return item + form;
+  };
+  return `<div class="c-thread">${one(root, false)}${replies.length ? `<div class="c-replies">${replies.map((c) => one(c, true)).join('')}</div>` : ''}</div>`;
+}
+
+function commentHtml(c, { reply = false, to = null } = {}) {
   const a = profileOf(c.author_id);
   const name = esc(displayName(a));
   const go = a ? ` data-go-user="${esc(a.username)}"` : ' disabled';
-  const actions = state.me && c.author_id === state.me.id
-    ? `<div class="c-actions">
-        <button type="button" class="link" data-act="comment-edit" data-id="${esc(c.id)}">编辑</button>
-        <button type="button" class="link" data-act="comment-delete" data-id="${esc(c.id)}">删除</button>
-      </div>`
+  const mine = state.me && c.author_id === state.me.id;
+  const toA = to ? profileOf(to.author_id) : null;
+  const toHtml = to
+    ? `<span class="c-to">回复 <button type="button" class="c-at"${toA ? ` data-go-user="${esc(toA.username)}"` : ' disabled'}>@${esc(displayName(toA))}</button></span>`
     : '';
-  return `<article class="c-item" data-id="${esc(c.id)}">
+  return `<article class="c-item${reply ? ' c-reply' : ''}" data-id="${esc(c.id)}">
     <button type="button" class="c-ava"${go} aria-label="去看 ${name} 的榜单">${avatarHtml(a)}</button>
     <div class="c-main">
-      <div class="c-meta"><button type="button" class="c-name"${go}>${name}</button><span class="c-time">${esc(shortDate(c.created_at))}</span></div>
-      <p class="c-body">${esc(c.body)}</p>
-      ${actions}
+      <div class="c-meta"><button type="button" class="c-name"${go}>${name}</button>${toHtml}<span class="c-time">${esc(shortDate(c.created_at))}</span></div>
+      <p class="c-body">${esc(c.body)}${isEdited(c) ? '<i class="c-edited">（已编辑）</i>' : ''}</p>
+      <div class="c-actions">
+        <button type="button" class="link" data-act="comment-reply" data-id="${esc(c.id)}">回复</button>
+        ${mine ? `<button type="button" class="link" data-act="comment-edit" data-id="${esc(c.id)}">编辑</button>
+        <button type="button" class="link" data-act="comment-delete" data-id="${esc(c.id)}">删除</button>` : ''}
+      </div>
     </div>
   </article>`;
 }
 
 function commentFormHtml() {
   const d = commentDraft;
-  return `<form class="c-form" id="commentForm" novalidate>
-    <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" placeholder="${esc(d.hint)}" aria-label="留言">${esc(d.text)}</textarea>
+  const label = d.mode === 'edit' ? '保存' : d.mode === 'reply' ? '回复' : '发布';
+  return `<form class="c-form${d.mode === 'reply' ? ' c-reply-form' : ''}" id="commentForm" novalidate>
+    <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" placeholder="${esc(d.hint)}" aria-label="${d.mode === 'reply' ? '回复' : '留言'}">${esc(d.text)}</textarea>
     <div class="c-form-foot">
       <span class="count">${d.text.length}/${MAX_COMMENT}</span>
       <button type="button" class="ghost small-btn" data-act="comment-cancel">取消</button>
-      <button type="submit" class="primary small-btn" id="commentSubmit">${d.id ? '保存' : '发布'}</button>
+      <button type="submit" class="primary small-btn" id="commentSubmit">${label}</button>
     </div>
   </form>`;
 }
 
-function openCommentBox(id = null, text = '') {
-  commentDraft = { id, text, hint: pick(COMMENT_HINTS) };
+function openCommentBox(draft) {
+  commentDraft = { text: '', ...draft };
   renderComments();
+  if (draft.mode !== 'new') startDraftWatch(); else stopDraftWatch();
   const ta = $('#commentForm textarea');
   if (!ta) return;
   ta.focus({ preventScroll: true });
@@ -1720,18 +2784,61 @@ function openCommentBox(id = null, text = '') {
 
 function startComment() {
   if (!state.me) return openAuth('login', '登录后才能锐评');
-  if (isMember()) return; // 不能评自己
-  openCommentBox();
+  if (isOwn()) return; // 不能评自己
+  openCommentBox({ mode: 'new', hint: pick(COMMENT_HINTS) });
+}
+
+function startReply(id) {
+  const c = state.comments.find((x) => x.id === id);
+  if (!c) return;
+  if (!state.me) return openAuth('login', '登录后才能回复');
+  openCommentBox({ mode: 'reply', parentId: id, hint: `回复 @${nameOf(c.author_id)}` });
 }
 
 function editComment(id) {
   const c = state.comments.find((x) => x.id === id);
-  if (c) openCommentBox(id, c.body);
+  if (c) openCommentBox({ mode: 'edit', id, text: c.body, hint: '' });
 }
 
 function cancelComment() {
   commentDraft = null;
+  stopDraftWatch();
   renderComments();
+}
+
+// 回复 / 改的那条还在不在：拿到新的留言以后看一眼；写回复的时候每 8 秒也问一次数据库
+function checkDraftTarget() {
+  const d = commentDraft;
+  if (!d || d.mode === 'new') return;
+  const target = d.mode === 'reply' ? d.parentId : d.id;
+  if (state.comments.some((c) => c.id === target)) return;
+  commentDraft = null;
+  stopDraftWatch();
+  toast('评论已消失', true);
+}
+
+let draftWatch = 0;
+function startDraftWatch() {
+  stopDraftWatch();
+  draftWatch = setInterval(async () => {
+    const d = commentDraft;
+    if (!d || d.mode === 'new') { stopDraftWatch(); return; }
+    if (document.visibilityState !== 'visible') return;
+    const target = d.mode === 'reply' ? d.parentId : d.id;
+    const { data, error } = await sb.from('comments').select('id').eq('id', target);
+    if (error || commentDraft !== d) return;
+    if (!data.length) {
+      commentDraft = null;
+      stopDraftWatch();
+      toast('评论已消失', true);
+      refreshComments();
+    }
+  }, 8000);
+}
+
+function stopDraftWatch() {
+  clearInterval(draftWatch);
+  draftWatch = 0;
 }
 
 async function submitComment(e) {
@@ -1741,42 +2848,58 @@ async function submitComment(e) {
   const body = $('#commentForm').elements.body.value.trim();
   if (!body) { toast('先写点什么', true); return; }
   await busy($('#commentSubmit'), async () => {
+    let rows;
     try {
-      if (d.id) await must(sb.from('comments').update({ body }).eq('id', d.id));
-      else await must(sb.from('comments').insert({ board_id: state.boardId, body }));
+      if (d.mode === 'edit') {
+        rows = await must(sb.from('comments').update({ body }).eq('id', d.id).select());
+        if (!rows.length) throw new Error('comments_parent_fk'); // 改的那条已经没了（回复的原留言被删了）
+      } else {
+        const row = { board_id: state.boardId, body };
+        if (d.mode === 'reply') row.parent_id = d.parentId;
+        rows = await must(sb.from('comments').insert(row).select());
+      }
     } catch (err) {
-      // 在别的设备上已经留过了：收起来，拿最新的
-      if (/comments_board_id_author_id_key/i.test(err?.message || '')) { commentDraft = null; await loadAll(); }
+      if (errMsg(err) === '评论已消失') {
+        commentDraft = null;
+        stopDraftWatch();
+        toast('评论已消失', true);
+        await refreshComments();
+        return;
+      }
       throw err;
     }
     commentDraft = null;
-    toast(d.id ? '改好了' : '锐评成功');
-    await loadAll();
+    stopDraftWatch();
+    toast(d.mode === 'edit' ? '改好了' : d.mode === 'reply' ? '回复好了' : '锐评成功');
+    await refreshComments();
     // 刚写好 / 改好的那条浮上来
-    const mine = state.comments.find((c) => c.author_id === state.me?.id);
-    if (mine) animateIn([$(`#comments .c-item[data-id="${CSS.escape(mine.id)}"]`)], { y: 8 });
+    const id = rows?.[0]?.id;
+    if (id) animateIn([$(`#comments .c-item[data-id="${CSS.escape(id)}"]`)], { y: 8 });
   });
 }
 
 async function deleteComment(btn) {
-  if (!confirm('删除你的这条锐评？')) return;
+  const n = descendantsOf(btn.dataset.id, state.comments).length;
+  if (!confirm(n ? `删除你的这条评论？\n\n回复它的 ${n} 条留言也会一起删掉，不能恢复。` : '删除你的这条评论？')) return;
   await busy(btn, async () => {
     await must(sb.from('comments').delete().eq('id', btn.dataset.id));
     commentDraft = null;
+    stopDraftWatch();
     toast('已删除');
-    await loadAll();
+    await refreshComments();
   });
 }
 
 /* ---------- 删除 / 放回待评 ---------- */
 async function deleteRestaurant(btn) {
   const r = byId(detailId);
-  if (!r || !confirm(`删除「${r.name}」？图片也会一起删掉，不能恢复。`)) return;
+  if (!r || !confirm(`删除「${r.name}」？图片和别人的投票也会一起删掉，不能恢复。`)) return;
   await busy(btn, async () => {
     await must(sb.from('restaurants').delete().eq('id', r.id));
     closeSheet($('#detailDialog'));
+    dropRow(r.id);
     toast('已删除');
-    await loadAll();
+    renderAll();
     removePhotoFiles(r.photos || []);
   });
 }
@@ -1788,50 +2911,36 @@ async function unrank(btn) {
     await must(sb.rpc('save_ranking', { items: [{ id: r.id, level: null }] }));
     closeSheet($('#detailDialog'));
     toast(`「${r.name}」放回待评区了`);
-    await loadAll();
+    await refreshRestaurants();
   });
 }
 
 /* ---------- 事件 ---------- */
 function bindEvents() {
-  // 地区下拉
-  $('#regionBtn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const menu = $('#regionMenu');
-    menu.hidden = !menu.hidden;
-    $('#regionBtn').setAttribute('aria-expanded', String(!menu.hidden));
-    closeFriendsMenu();
-  });
-  $('#regionMenu').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-region]');
-    if (!b) return;
-    region = b.dataset.region;
-    lsSet(REGION_KEY, region);
-    $('#regionMenu').hidden = true;
-    $('#regionBtn').setAttribute('aria-expanded', 'false');
-    renderChrome();
-    renderBoard();
-    window.scrollTo({ top: 0 });
-    animateBoard();
+  // 左上角的榜单下拉框
+  $('#listBtn').addEventListener('click', toggleListMenu);
+  $('#listMenu').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-list]');
+    if (b) chooseList(b.dataset.list);
   });
   document.addEventListener('click', (e) => {
-    if (!$('#regionMenu').hidden && !e.target.closest('.brand')) {
-      $('#regionMenu').hidden = true;
-      $('#regionBtn').setAttribute('aria-expanded', 'false');
-    }
+    if (!$('#listMenu').hidden && !e.target.closest('.brand')) closeListMenu();
     if (!$('#friendsMenu').hidden && !e.target.closest('.friends')) closeFriendsMenu();
   });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
 
   // 好友下拉框；点好友下拉框里的人、留言的头像或名字：去看这个人的榜单
   $('#friendsBtn').addEventListener('click', toggleFriendsMenu);
   document.addEventListener('click', (e) => {
+    const g = e.target.closest('[data-go-board]');
+    if (g) { closeFriendsMenu(); goToBoard(g.dataset.goBoard); return; }
     const b = e.target.closest('[data-go-user]');
     if (b && !b.disabled) goBoard(b.dataset.goUser);
     const s = e.target.closest('[data-profile]'); // 榜单标题旁边的头像：看这个人的统计
     if (s) openProfile(s.dataset.profile);
   });
   $('#profileDialog').addEventListener('close', () => { profileId = null; });
-  // 浏览器的「返回 / 前进」：网址里的 ?u= 变了，换成对应的榜单
+  // 浏览器的「返回 / 前进」：网址里的 ?u= / ?b= 变了，换成对应的榜单
   window.addEventListener('popstate', () => switchBoard());
 
   $('#authBtn').addEventListener('click', () => (state.me ? openAccount() : openAuth('login')));
@@ -1866,21 +2975,22 @@ function bindEvents() {
   });
   main.addEventListener('pointerdown', onDragDown);
   main.addEventListener('contextmenu', (e) => { if (editing && e.target.closest('.chip')) e.preventDefault(); });
-  document.addEventListener('touchmove', (e) => { if (drag?.active) e.preventDefault(); }, { passive: false });
+  // 拖标签、拖图片排序的时候不让页面跟着滚
+  document.addEventListener('touchmove', (e) => { if (drag?.active || photoDrag?.active) e.preventDefault(); }, { passive: false });
 
   // 各种按钮（data-act）
   document.addEventListener('click', (e) => {
     const b = e.target.closest('[data-act]');
-    if (!b) return;
+    if (!b || b.disabled) return;
     const act = b.dataset.act;
     if (act === 'home') {
       // 在看别人的榜单时，「主页」就是回到自己的；访客回到网站默认的那份
-      if (viewingOther() || (!state.me && linkUser())) goMine();
+      if (viewingOther() || (!state.me && (linkUser() || linkBoard()))) goMine();
       else { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
     else if (act === 'mine') goMine();
     else if (act === 'add') openEditor();
-    else if (act === 'account') openAccount();
+    else if (act === 'settings') openSettings();
     else if (act === 'edit') { const r = byId(detailId); closeSheet($('#detailDialog')); openEditor(r); }
     else if (act === 'unrank') unrank(b);
     else if (act === 'delete') deleteRestaurant(b);
@@ -1892,7 +3002,20 @@ function bindEvents() {
     else if (act === 'avatar') $('#avatarInput').click();
     else if (act === 'rename') startRename();
     else if (act === 'rename-cancel') cancelRename();
+    else if (act === 'list-add') openListDialog();
+    else if (act === 'set-lists') setSettingsView('lists');
+    else if (act === 'set-comments') setSettingsView('comments');
+    else if (act === 'set-back') setSettingsView('main');
+    else if (act === 'list-rename') startListRename(b.dataset.id);
+    else if (act === 'list-rename-cancel') { listEditing = null; renderSettings(); }
+    else if (act === 'list-delete') deleteList(b);
+    else if (act === 'cm-edit') { Object.assign(settingsData, { editingId: b.dataset.id, editText: null }); renderSettings(); $('#cmEditForm textarea')?.focus(); }
+    else if (act === 'cm-edit-cancel') { Object.assign(settingsData, { editingId: null, editText: null }); renderSettings(); }
+    else if (act === 'cm-delete-one') deleteMyComments([b.dataset.id], b);
+    else if (act === 'cm-delete') deleteMyComments([...settingsData.selected], b);
+    else if (act === 'cm-go') goComment(b.dataset.id);
     else if (act === 'comment') startComment();
+    else if (act === 'comment-reply') startReply(b.dataset.id);
     else if (act === 'comment-cancel') cancelComment();
     else if (act === 'comment-edit') editComment(b.dataset.id);
     else if (act === 'comment-delete') deleteComment(b);
@@ -1915,6 +3038,8 @@ function bindEvents() {
       box.classList.toggle('open');
       $('#nameToggle').setAttribute('aria-expanded', String(box.classList.contains('open')));
     }
+    const v = e.target.closest('.vote');
+    if (v && !v.disabled) castVote(v);
   });
   $('#detailDialog').addEventListener('close', () => { detailId = null; });
   // 看完大图回到细节弹窗：停在刚才看的那一张
@@ -1929,17 +3054,23 @@ function bindEvents() {
   $('#photoSlots').addEventListener('click', (e) => {
     if (e.target.closest('#photoAddBtn')) return $('#photoInput').click();
     const rm = e.target.closest('[data-rm-photo]');
-    if (rm) {
-      const [p] = form.photos.splice(Number(rm.dataset.rmPhoto), 1);
-      if (p.kind === 'old') form.removed.push({ src: p.src, thumb: p.thumb });
-      else URL.revokeObjectURL(p.preview);
-      renderPhotoSlots();
-    }
+    if (rm) return removePhoto(rm.dataset.rmPhoto);
+    const re = e.target.closest('[data-retry]');
+    if (re) retryPhoto(re.dataset.retry);
   });
+  $('#photoSlots').addEventListener('pointerdown', onPhotoDown);
+  $('#photoSlots').addEventListener('contextmenu', (e) => { if (e.target.closest('.photo-slot')) e.preventDefault(); });
   $('#photoInput').addEventListener('change', async (e) => {
     const files = [...e.target.files];
     e.target.value = '';
     await addPhotos(files);
+  });
+  $('#editDialog').addEventListener('close', () => {
+    const f = form;
+    if (!f) return;
+    if (!f.saved) discardUploads(f); // 没保存就关了：刚传上去的图删掉
+    else f.photos.forEach((p) => p.kind === 'new' && p.preview && URL.revokeObjectURL(p.preview));
+    form = null;
   });
   $('#addDetailBtn').addEventListener('click', () => addDetailField());
   $('#detailFields').addEventListener('click', (e) => {
@@ -1973,6 +3104,39 @@ function bindEvents() {
   $('#accountDialog').addEventListener('submit', (e) => { if (e.target.id === 'renameForm') saveNickname(e); });
   $('#accountDialog').addEventListener('close', () => { renaming = false; });
 
+  // 添加榜单
+  $('#listForm').addEventListener('submit', submitListDialog);
+
+  // 设置：榜单改名、添加，评论多选、改
+  $('#settingsDialog').addEventListener('submit', (e) => {
+    if (e.target.id === 'listRenameForm') saveListRename(e);
+    else if (e.target.id === 'listAddForm') addListInline(e);
+    else if (e.target.id === 'cmEditForm') saveMyComment(e);
+  });
+  $('#settingsDialog').addEventListener('input', (e) => {
+    if (e.target.closest('#listRenameForm') && listEditing) listEditing.text = e.target.value;
+    if (e.target.closest('#cmEditForm') && settingsData) {
+      settingsData.editText = e.target.value;
+      $('#cmEditForm .count').textContent = `${e.target.value.length}/${MAX_COMMENT}`;
+    }
+  });
+  $('#settingsDialog').addEventListener('change', (e) => {
+    const d = settingsData;
+    if (!d) return;
+    if (e.target.id === 'cmAll') {
+      d.selected = e.target.checked ? new Set(d.mine.map((c) => c.id)) : new Set();
+      renderSettings();
+    } else if (e.target.dataset.cm) {
+      if (e.target.checked) d.selected.add(e.target.dataset.cm); else d.selected.delete(e.target.dataset.cm);
+      renderSettings();
+    }
+  });
+  $('#settingsDialog').addEventListener('close', () => {
+    settingsView = 'main';
+    settingsData = null;
+    listEditing = null;
+  });
+
   // 留言框：发布 / 保存，打字时更新字数（重新画的时候字也不会丢）
   $('#comments').addEventListener('submit', (e) => { if (e.target.id === 'commentForm') submitComment(e); });
   $('#comments').addEventListener('input', (e) => {
@@ -1983,7 +3147,7 @@ function bindEvents() {
 
   // 回到页面时，如果超过 30 秒没刷新，就拿一次最新数据（另一个人可能刚改过）
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || !sb || editing || drag) return;
+    if (document.visibilityState !== 'visible' || !sb || editing || drag || photoDrag) return;
     if ($$('dialog[open]').length) return;
     if (Date.now() - state.loadedAt > 30000) loadAll();
   });
