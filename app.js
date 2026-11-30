@@ -294,7 +294,7 @@ function membersOf(id = state.boardId) {
   }
   return state.profiles.filter((p) => p.board_id === id).sort(byCreated);
 }
-// 库的名字：封闭的库有自己的名字；普通的库是主人的名字，比如「xxr & whj」
+// 库的名字：封闭的库有自己的名字；普通的库是主人的名字（绑定的两个人用 & 连起来）
 const boardTitle = (id = state.boardId) => (isClosed(id) ? boardOf(id).name : membersOf(id).map(displayName).join(' & '));
 const owners = () => boardTitle();
 const isOwn = () => !!state.me && state.me.board_id === state.boardId; // 在看自己的库
@@ -879,9 +879,10 @@ function renderDetail() {
       ${isClosed() ? '' : votesHtml(r)}
     </div>
     ${actions}`;
-  // 点一下图片（不是滑动）就全屏看大图
+  // 点一下图片（不是滑动）就全屏看大图。数据刷新、重新画的时候停在原来那一张
+  const keep = detailCarousel?.rid === r.id ? detailCarousel.index() : 0;
   detailCarousel = n
-    ? setupCarousel($('#carousel'), n, { counter: $('#carouselCounter'), onTap: (i) => openViewer(r, i) })
+    ? setupCarousel($('#carousel'), r, { counter: $('#carouselCounter'), first: Math.min(keep, n - 1), onTap: (i) => openViewer(r, i) })
     : null;
   requestAnimationFrame(checkNameOverflow);
 }
@@ -937,22 +938,19 @@ function setVote(r, mine, score) {
 const ZOOM_ICON = '<svg viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 // 图片轮播的 HTML（细节弹窗和全屏大图共用）。每张图都完整显示（不裁切，多出来的地方是黑边）。
-// 多张图时首尾相连：最前面放一张「最后一张」的副本，最后面放一张「第一张」的副本（见 setupCarousel）；
+// 不管有几张图，页面上只放 3 个格子：上一张、这一张、下一张（见 setupCarousel）。
+// 每个格子先用缩略图垫底（排行榜上已经下载过，马上就能显示），大图下载好了再淡入盖上去；
+// 离得远的图不下载、不解码，所以图再多、再大，打开也不会卡住。
 // 有鼠标的电脑上图片两边有 ‹ › 按钮，手机上用手指滑。hint = 右下角「点开看大图」的小图标。
 function carouselHtml(r, id, { cls = '', hint = false } = {}) {
-  const photos = r.photos || [];
-  const n = photos.length;
-  const slide = (p, i, copy) => `<div class="slide"${copy ? ' aria-hidden="true"' : ''}>`
-    + `<img src="${esc(photoUrl(p.src))}" alt="${copy ? '' : esc(`${r.name} 第 ${i + 1} 张图`)}" draggable="false" decoding="async"></div>`;
-  const track = n > 1
-    ? slide(photos[n - 1], n - 1, true) + photos.map((p, i) => slide(p, i, false)).join('') + slide(photos[0], 0, true)
-    : photos.map((p, i) => slide(p, i, false)).join('');
+  const n = (r.photos || []).length;
+  const slide = '<div class="slide"><img alt="" draggable="false" decoding="async"></div>';
   const nav = n > 1
     ? '<button type="button" class="nav prev" aria-label="上一张">‹</button><button type="button" class="nav next" aria-label="下一张">›</button>'
     : '';
   const zoom = hint ? `<span class="zoom-hint" aria-hidden="true">${ZOOM_ICON}</span>` : '';
   return `<div class="carousel${cls ? ` ${cls}` : ''}" id="${id}" tabindex="0" role="group" aria-label="${hint ? '图片，点一下看大图' : '大图'}">`
-    + `<div class="slides"${n > 1 ? ' style="transform:translate3d(-100%, 0, 0)"' : ''}>${track}</div>${nav}${zoom}</div>`;
+    + `<div class="slides"${n > 1 ? ' style="transform:translateX(-100%)"' : ''}>${slide.repeat(n > 1 ? 3 : 1)}</div>${nav}${zoom}</div>`;
 }
 
 // 全屏看大图：黑底，整张图尽量放大并完整显示；左右滑 / ‹ › / 键盘左右键翻页，点一下图片或 × 关闭
@@ -964,7 +962,7 @@ function openViewer(r, index) {
     + (n > 1 ? '<p class="viewer-counter" id="viewerCounter"></p>' : '');
   const dlg = $('#photoViewer');
   openSheet(dlg);
-  viewerCarousel = setupCarousel($('#viewerCarousel'), n, {
+  viewerCarousel = setupCarousel($('#viewerCarousel'), r, {
     counter: $('#viewerCounter'),
     first: index,
     onTap: () => closeSheet(dlg),
@@ -979,58 +977,114 @@ function checkNameOverflow() {
   $('#nameToggle').hidden = h.scrollWidth <= h.clientWidth + 1;
 }
 
-// 多张图左右滑，首尾相连：在最后一张往左滑，第一张从右边接着滑进来；在第一张往右滑，最后一张从左边滑进来。
-// 做法：轨道是 [最后一张的副本, 第 1 张, …, 第 n 张, 第一张的副本]，
-// 滑到副本上、动画一结束，就不带动画地跳回真的那一张（两张长得一样，看不出来）。
-// 跟手：手指动一下，图片在下一帧跟着动一下；松手时看手指的速度：轻轻一甩也能翻页，甩得越快、翻得越快。
-// 前后两张图提前解码好，滑到的时候不用临时解码（大图临时解码会卡一下）。
+// 多张图左右滑，首尾相连（最后一张再往左滑是第一张）。
+// 轨道上始终只有 3 个格子 [上一张, 这一张, 下一张]，停在中间那个。往左滑：轨道滑到第三个格子，
+// 动画一结束，把第一个格子挪到最后、换成新的「下一张」，再不带动画地把轨道放回中间 —— 看起来就是一直在往后翻。
+// 大图先下载这一张，好了再下载前后两张；还没下载好的格子显示缩略图，不会黑屏。
+// 跟手：手指动一下，图片在下一帧跟着动一下；松手时看手指的速度：轻轻一甩也能翻页，甩得越快翻得越快。
 // 选项：counter = 显示「2 / 3」的元素；first = 一开始显示第几张（0 开始）；onTap(第几张) = 点了一下（不是滑动）。
-// 返回 { show(第几张), index() }，用来在细节弹窗和大图之间同步停在哪一张。
-function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}) {
-  let dragged = false; // 刚才是不是滑动（滑动松手后浏览器可能还会发一次 click，不能当成点击）
-  const imgs = $$('.slide img', root);
-  const warm = (k) => { const img = imgs[k]; if (img?.decode) img.decode().catch(() => {}); };
-  const tapAt = () => onTap?.(n > 1 ? real() - 1 : 0);
-  root.addEventListener('keydown', (e) => { if (e.key === 'Enter') tapAt(); });
-  if (n < 2) { // 只有一张：不用滑，点一下看大图
-    root.addEventListener('click', tapAt);
-    warm(0);
-    return { show() {}, index: () => 0 };
-  }
-  const slides = $('.slides', root);
-  let p = 1; // 轨道上的位置：0 = 最后一张的副本，1..n = 真的，n + 1 = 第一张的副本
-  let start = null;
+// 返回 { show(第几张), index(), rid }，用来在细节弹窗和大图之间同步停在哪一张。
+function setupCarousel(root, r, { counter = null, first = 0, onTap = null } = {}) {
+  const photos = r.photos || [];
+  const n = photos.length;
+  const track = $('.slides', root);
+  let els = $$('.slide', track);
+  let i = Math.min(Math.max(first, 0), n - 1); // 现在是第几张（0 开始）
+  let pending = 0; // 正在播的翻页动画：1 = 往后翻，-1 = 往前翻
   let settleTimer = 0;
   let raf = 0;
-  const real = () => (p === 0 ? n : p === n + 1 ? 1 : p);
-  const showCounter = () => { if (counter) counter.textContent = `${real()} / ${n}`; };
-  const place = (dx = 0) => { slides.style.transform = `translate3d(calc(${-p * 100}% + ${dx}px), 0, 0)`; };
-  const warmAround = () => { warm(p - 1); warm(p); warm(p + 1); };
-  // 不带动画直接放到位置 k（正在播的动画也会立刻结束）
-  const jump = (k) => {
-    slides.classList.add('dragging');
-    p = k;
-    place();
-    void slides.offsetWidth; // 先让浏览器按这个位置画好，再把动画打开
-    slides.classList.remove('dragging');
+  let start = null;
+  let dragged = false; // 刚才是不是滑动（滑动松手后浏览器可能还会发一次 click，不能当成点击）
+  const mod = (k) => ((k % n) + n) % n;
+  const cur = () => (n > 1 ? els[1] : els[0]);
+  const showCounter = (k = i) => { if (counter) counter.textContent = `${k + 1} / ${n}`; };
+  const loadFull = (el) => {
+    const img = $('img', el);
+    if (img.dataset.full && img.getAttribute('src') !== img.dataset.full) img.src = img.dataset.full;
   };
-  const settle = () => { // 如果停在副本上，换成真的那张
-    clearTimeout(settleTimer);
-    jump(real());
+  const neighbors = () => { if (n > 1) { loadFull(els[0]); loadFull(els[2]); } };
+  // 把第 k 张放进格子 el：马上显示缩略图；load = 现在就下载大图
+  const assign = (el, k, load) => {
+    const p = photos[k];
+    const img = $('img', el);
+    const full = photoUrl(p.src);
+    el.style.backgroundImage = cssUrl(photoUrl(p.thumb || p.src));
+    img.alt = `${r.name} 第 ${k + 1} 张图`;
+    if (img.dataset.full !== full) {
+      img.dataset.full = full;
+      el.classList.remove('loaded');
+      img.removeAttribute('src'); // 原来那张不要了（浏览器可以把它占的内存还回去）
+    }
+    if (load) loadFull(el);
   };
-  const moveTo = (k, ms = 360) => { // 带动画滑到位置 k，用 ms 毫秒
-    slides.style.transitionDuration = `${ms}ms`;
-    p = k;
-    place();
+  // 大图下载好了：淡入盖住缩略图；当前这张好了，再去下载前后两张。大图打不开就一直显示缩略图
+  els.forEach((el) => {
+    const img = $('img', el);
+    img.addEventListener('load', () => {
+      if (img.getAttribute('src') !== img.dataset.full) return;
+      el.classList.add('loaded');
+      if (el === cur()) neighbors();
+    });
+    img.addEventListener('error', () => { if (el === cur()) neighbors(); });
+  });
+  const fill = () => {
+    if (n > 1) {
+      assign(els[0], mod(i - 1), false);
+      assign(els[2], mod(i + 1), false);
+    }
+    assign(cur(), i, true);
+    if (cur().classList.contains('loaded')) neighbors();
     showCounter();
-    warmAround();
-    // 正常是动画结束（transitionend）时换回真的那张；万一浏览器没发这个事件，过一会儿也会换
-    clearTimeout(settleTimer);
-    if (p === 0 || p === n + 1) settleTimer = setTimeout(settle, ms + 90);
   };
-  slides.addEventListener('transitionend', (e) => { if (e.target === slides) settle(); });
+  const tapAt = () => onTap?.(i);
+  root.addEventListener('keydown', (e) => { if (e.key === 'Enter') tapAt(); });
+  fill();
+  if (n < 2) { // 只有一张：不用滑，点一下看大图
+    root.addEventListener('click', tapAt);
+    return { show() {}, index: () => 0, rid: r.id };
+  }
+  const setX = (pct, dx = 0) => { track.style.transform = `translateX(calc(${pct}% + ${dx}px))`; };
+  // 不带动画地放回中间
+  const center = () => {
+    track.classList.add('dragging');
+    setX(-100);
+    void track.offsetWidth; // 先让浏览器按这个位置画好，再把动画打开
+    track.classList.remove('dragging');
+  };
+  // 翻页动画放完了（或者被新的手势打断）：转一下三个格子，让新的这一张回到中间
+  const settle = () => {
+    clearTimeout(settleTimer);
+    const k = pending;
+    pending = 0;
+    if (!k) return;
+    i = mod(i + k);
+    if (k > 0) {
+      track.append(els[0]);
+      els = [els[1], els[2], els[0]];
+      assign(els[2], mod(i + 1), false);
+    } else {
+      track.prepend(els[2]);
+      els = [els[2], els[0], els[1]];
+      assign(els[0], mod(i - 1), false);
+    }
+    center();
+    loadFull(cur());
+    if (cur().classList.contains('loaded')) neighbors();
+  };
+  // 翻页：k = 1 下一张，-1 上一张，0 弹回原位；用 ms 毫秒
+  const go = (k, ms = 360) => {
+    track.style.transitionDuration = `${ms}ms`;
+    pending = k;
+    setX(-100 - k * 100);
+    if (!k) return;
+    loadFull(els[1 + k]); // 滑过去的那张还没开始下载的话，现在下载
+    showCounter(mod(i + k));
+    // 正常是动画结束（transitionend）时转格子；万一浏览器没发这个事件，过一会儿也会转
+    settleTimer = setTimeout(settle, ms + 90);
+  };
+  track.addEventListener('transitionend', (e) => { if (e.target === track) settle(); });
   root.addEventListener('pointerdown', (e) => {
-    settle();
+    settle(); // 上一次的动画还没放完：直接放完
     dragged = false;
     start = { x: e.clientX, y: e.clientY, dx: 0, on: false, id: e.pointerId, pts: [] };
   });
@@ -1042,7 +1096,8 @@ function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}
       if (Math.abs(dx) <= 8 || Math.abs(dx) <= Math.abs(dy)) return;
       start.on = true;
       start.x = e.clientX; // 从这里开始跟手（不然图片会突然跳一下）
-      slides.classList.add('dragging');
+      track.classList.add('dragging');
+      neighbors(); // 开始滑了：前后两张赶紧下载
       try { root.setPointerCapture(e.pointerId); } catch { /* 手指已经抬起等情况，不影响滑动 */ }
     }
     start.dx = e.clientX - start.x;
@@ -1051,16 +1106,16 @@ function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}
     if (!raf) {
       raf = requestAnimationFrame(() => {
         raf = 0;
-        if (start?.on) place(start.dx);
+        if (start?.on) setX(-100, start.dx);
       });
     }
   });
   // 松手前最后 100 毫秒里手指的速度（像素 / 毫秒，往右是正）
   const speedOf = (pts) => {
     const last = pts[pts.length - 1];
-    const firstPt = pts.find((q) => last.t - q.t <= 100) || pts[0];
-    const dt = last.t - firstPt.t;
-    return dt > 0 ? (last.x - firstPt.x) / dt : 0;
+    const from = pts.find((q) => last.t - q.t <= 100) || pts[0];
+    const dt = last.t - from.t;
+    return dt > 0 ? (last.x - from.x) / dt : 0;
   };
   const end = () => {
     if (!start) return;
@@ -1069,41 +1124,38 @@ function setupCarousel(root, n, { counter = null, first = 0, onTap = null } = {}
     cancelAnimationFrame(raf);
     raf = 0;
     dragged = on;
-    slides.classList.remove('dragging');
-    if (!on) { place(); return; }
+    track.classList.remove('dragging');
+    if (!on) return;
     const w = root.clientWidth || 1;
     const v = pts.length > 1 ? speedOf(pts) : 0;
-    let k = p;
-    if (dx < -w * 0.22 || (v < -0.3 && dx < -12)) k = p + 1; // 往左滑：下一张（最后一张之后接第一张）
-    else if (dx > w * 0.22 || (v > 0.3 && dx > 12)) k = p - 1; // 往右滑：上一张（第一张之前接最后一张）
+    let k = 0;
+    if (dx < -w * 0.22 || (v < -0.3 && dx < -12)) k = 1; // 往左滑：下一张
+    else if (dx > w * 0.22 || (v > 0.3 && dx > 12)) k = -1; // 往右滑：上一张
     // 剩下的距离按手指的速度走完（最快 160 毫秒，最慢 380 毫秒）
-    const rest = k === p ? Math.abs(dx) : w - Math.abs(dx);
-    const ms = Math.round(Math.min(380, Math.max(160, (rest / Math.max(Math.abs(v), 0.9)) * 1.5)));
-    moveTo(k, ms);
+    const rest = k ? w - Math.abs(dx) : Math.abs(dx);
+    go(k, Math.round(Math.min(380, Math.max(160, (rest / Math.max(Math.abs(v), 0.9)) * 1.5))));
   };
   root.addEventListener('pointerup', end);
   root.addEventListener('pointercancel', end);
   root.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
     settle();
-    moveTo(p + (e.key === 'ArrowRight' ? 1 : -1));
+    go(e.key === 'ArrowRight' ? 1 : -1);
   });
   root.addEventListener('click', (e) => {
     const btn = e.target.closest('.nav');
     if (btn) { // ‹ › 按钮：和滑动一样首尾相连
       settle();
-      moveTo(p + (btn.classList.contains('next') ? 1 : -1));
+      go(btn.classList.contains('next') ? 1 : -1);
       return;
     }
     if (dragged) { dragged = false; return; } // 刚滑完，不算点击
     tapAt();
   });
-  jump(first + 1);
-  showCounter();
-  warmAround();
   return {
-    show: (i) => { jump(i + 1); showCounter(); warmAround(); }, // 不带动画直接显示第 i 张
-    index: () => real() - 1,
+    show: (k) => { settle(); i = mod(k); fill(); center(); }, // 不带动画直接显示第 k 张
+    index: () => mod(i + pending),
+    rid: r.id,
   };
 }
 
@@ -1140,19 +1192,22 @@ function openEditor(r = null) {
   $('#editDialog').scrollTop = 0;
 }
 
-const STATE_ICON = '<span class="slot-ring"></span>';
+const STATUSES = ['processing', 'queued', 'uploading', 'done', 'error'];
+const slotImgHtml = (p, i) => `<img src="${esc(p.preview)}" alt="第 ${i + 1} 张图" draggable="false">`;
+const retryHtml = (p) => `<button type="button" class="slot-retry" data-retry="${esc(p.key)}" aria-label="重新上传这张图" title="${esc(p.error || '上传失败')}">⟳</button>`;
 function photoSlotHtml(p, i) {
   return `<div class="photo-slot ${p.status}${i === 0 ? ' is-cover' : ''}" data-key="${esc(p.key)}" style="--p:${p.progress || 0}">
-      ${p.preview ? `<img src="${esc(p.preview)}" alt="第 ${i + 1} 张图" draggable="false">` : ''}
+      ${p.preview ? slotImgHtml(p, i) : ''}
       <span class="cover-tag">封面</span>
-      <span class="slot-state" aria-hidden="true">${STATE_ICON}</span>
-      ${p.status === 'error' ? `<button type="button" class="slot-retry" data-retry="${esc(p.key)}" aria-label="重新上传这张图" title="${esc(p.error || '上传失败')}">⟳</button>` : ''}
+      <span class="slot-state" aria-hidden="true"><span class="slot-ring"></span></span>
+      ${p.status === 'error' ? retryHtml(p) : ''}
       <button type="button" class="icon-btn slot-rm" data-rm-photo="${esc(p.key)}" aria-label="删掉这张图">×</button>
     </div>`;
 }
 
 function renderPhotoSlots() {
   if (!form) return;
+  if (photoDrag?.active) return; // 正在拖着排序：松手以后会重新画
   const add = form.photos.length < MAX_PHOTOS
     ? '<button type="button" class="photo-add" id="photoAddBtn" aria-label="添加图片">+</button>'
     : '';
@@ -1160,19 +1215,22 @@ function renderPhotoSlots() {
   renderPhotoProgress();
 }
 
-// 只更新一张图的状态（上传进度一秒能来很多次，不用整个重新画）
+// 只更新一张图的状态（上传进度一秒能来很多次）。原地改，不换掉整个格子：
+// 正在长按拖动的那张也不会被打断
 function updateSlot(p) {
   const el = $(`#photoSlots .photo-slot[data-key="${CSS.escape(p.key)}"]`);
   if (!el) return;
-  const i = form ? form.photos.indexOf(p) : 0;
-  if (!el.classList.contains(p.status) || (p.preview && !$('img', el)) || p.status === 'error') {
-    const was = el.className;
-    el.outerHTML = photoSlotHtml(p, i);
-    // 刚传好：打个勾
-    if (p.status === 'done' && /uploading|queued/.test(was)) $(`#photoSlots .photo-slot[data-key="${CSS.escape(p.key)}"]`)?.classList.add('just-done');
-    return;
+  const was = STATUSES.find((s) => el.classList.contains(s));
+  if (was !== p.status) {
+    if (was) el.classList.remove(was);
+    el.classList.add(p.status);
+    if (p.status === 'done' && (was === 'uploading' || was === 'queued')) el.classList.add('just-done'); // 刚传好：打个勾
   }
   el.style.setProperty('--p', p.progress || 0);
+  if (p.preview && !$('img', el)) el.insertAdjacentHTML('afterbegin', slotImgHtml(p, form ? form.photos.indexOf(p) : 0));
+  const retry = $('.slot-retry', el);
+  if (p.status === 'error' && !retry) $('.slot-state', el).insertAdjacentHTML('afterend', retryHtml(p));
+  if (p.status !== 'error' && retry) retry.remove();
 }
 
 // 图片下面的进度框：处理到第几张、传了多少；都传好了就收起来
@@ -1476,10 +1534,14 @@ async function xhrPut(bucket, path, blob, onProgress, signal) {
       err.status = xhr.status;
       reject(err);
     };
+    const aborted = () => { const e = new Error('aborted'); e.name = 'AbortError'; return e; };
     xhr.onerror = () => reject(new Error('Failed to fetch'));
-    xhr.onabort = () => { const e = new Error('aborted'); e.name = 'AbortError'; reject(e); };
+    xhr.onabort = () => reject(aborted());
+    // 网络卡住不动：3 分钟后算失败（图上出现 ⟳，可以再试），不会一直卡在「等图片传完」
+    xhr.timeout = 180000;
+    xhr.ontimeout = () => { const e = new Error('上传太久没有反应，请检查网络后点 ⟳ 再试'); e.status = 408; reject(e); };
     if (signal) {
-      if (signal.aborted) { xhr.abort(); return; }
+      if (signal.aborted) { reject(aborted()); return; }
       signal.addEventListener('abort', () => xhr.abort(), { once: true });
     }
     const body = new FormData();
@@ -2120,7 +2182,6 @@ function renderAccount() {
       </div>
       <button type="button" class="ghost small-btn" data-act="copylink">复制</button>
     </div>
-    <button type="button" class="ghost block acct-settings" data-act="settings">设置（榜单、评论、密码、备份、退出）</button>
     <p class="acct-foot">${others.length ? `和 ${esc(others.map(displayName).join('、'))} 共用一个榜单` : '没有和其他人绑定'}</p>`;
 }
 
@@ -2336,6 +2397,7 @@ function renderSettings() {
   if (settingsData?.editingId && typedCm != null) settingsData.editText = typedCm;
   if (settingsView === 'lists') body.innerHTML = settingsListsHtml(typedNew || '');
   else if (settingsView === 'comments') body.innerHTML = settingsCommentsHtml();
+  else if (settingsView === 'photos') body.innerHTML = settingsPhotosHtml();
   else body.innerHTML = settingsMainHtml();
 }
 
@@ -2361,6 +2423,10 @@ function settingsMainHtml() {
     <p class="set-group">留言</p>
     <div class="set-list">
       <button type="button" class="set-row" data-act="set-comments"><span class="set-name">管理评论</span><span class="set-val">${n}</span>${CHEVRON}</button>
+    </div>
+    <p class="set-group">图片</p>
+    <div class="set-list">
+      <button type="button" class="set-row" data-act="set-photos"><span class="set-name">压缩以前的大图</span><span class="set-val">${esc(shrinkSummary())}</span>${CHEVRON}</button>
     </div>
     <p class="set-group">账户</p>
     <div class="set-list">
@@ -2529,6 +2595,148 @@ function focusComment() {
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   el.classList.add('flash');
   setTimeout(() => el.classList.remove('flash'), 1800);
+}
+
+/* ---------- 压缩以前的大图（设置 → 压缩以前的大图） ----------
+   以前的版本按原图上传，一张好几 MB（手机拍的 2400 万像素），打开、翻图都很慢。
+   这里把自己库里的大图一张一张下载下来，缩成长边 2048 的 JPG 传上去，换掉原来那张（缩略图不变），再删掉原图。
+   一次只处理一张（不占太多内存）；中途关掉设置就停下，下次进来接着压剩下的。 */
+let shrinkJob = null; // { phase: scan 检查中 / ready 等着开始 / run 压缩中 / done 压完了, items, bytes, pos, done, failed, saved, stop }
+const mbOf = (bytes) => (bytes / 1048576).toFixed(1);
+
+function shrinkSummary() {
+  const j = shrinkJob;
+  if (!j || j.phase === 'scan') return '';
+  if (j.phase === 'run') return '正在压缩…';
+  return j.items.length ? `${j.items.length} 张大图` : '都是小图了';
+}
+
+// 同时最多跑 limit 个
+async function mapLimit(list, limit, fn) {
+  const out = new Array(list.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < list.length) {
+      const k = next++;
+      out[k] = await fn(list[k], k);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, worker));
+  return out;
+}
+
+// 看看自己库里哪些图大于 1.5 MB（只问文件大小，不下载）
+async function scanBigPhotos() {
+  const job = { phase: 'scan', items: [], bytes: 0, pos: 0, done: 0, failed: 0, saved: 0, stop: false };
+  shrinkJob = job;
+  renderSettings();
+  const all = state.myRestaurants.flatMap((r) => (r.photos || []).map((p) => ({ rid: r.id, board: r.board_id, src: p.src })));
+  const sizes = await mapLimit(all, 6, async (it) => {
+    if (/\.gif$/i.test(it.src)) return 0; // 动图不压（压了就不会动了）
+    try {
+      const res = await fetch(photoUrl(it.src), { method: 'HEAD' });
+      return res.ok ? Number(res.headers.get('content-length')) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  });
+  if (shrinkJob !== job) return;
+  job.items = all.map((it, k) => ({ ...it, size: sizes[k] })).filter((it) => it.size > KEEP_BYTES);
+  job.bytes = job.items.reduce((s, it) => s + it.size, 0);
+  job.phase = 'ready';
+  if ($('#settingsDialog').open) renderSettings();
+}
+
+async function runShrink() {
+  const job = shrinkJob;
+  if (!job || !['ready', 'done'].includes(job.phase) || !job.items.length) return;
+  Object.assign(job, { phase: 'run', pos: 0, done: 0, failed: 0, saved: 0, stop: false, lastError: '' });
+  renderSettings();
+  for (const it of job.items) {
+    if (job.stop || shrinkJob !== job) break;
+    job.pos++;
+    if (settingsView === 'photos' && $('#settingsDialog').open) renderSettings();
+    try {
+      job.saved += await shrinkPhoto(it);
+      job.done++;
+      it.ok = true;
+    } catch (e) {
+      console.error(e);
+      job.failed++;
+      job.lastError = errMsg(e);
+    }
+  }
+  // 图片路径换了：拿最新的（设置关了也要拿，不然页面上还是旧路径）
+  if (job.done) await loadAll().catch((e) => console.warn(e));
+  if (shrinkJob !== job) return;
+  job.items = job.items.filter((it) => !it.ok); // 没压成的（失败、被停下的）留着，可以再来一次
+  job.bytes = job.items.reduce((s, it) => s + it.size, 0);
+  job.phase = 'done';
+  if ($('#settingsDialog').open) renderSettings();
+  toast(job.done ? `压缩好了 ${job.done} 张，省下 ${mbOf(job.saved)} MB` : '没有压缩成功的图片', !job.done);
+}
+
+// 压缩一张：下载原图 → 缩成长边 2048 → 传上去 → 换掉标签里的那一张 → 删掉原图。返回省下了多少字节
+async function shrinkPhoto(it) {
+  const res = await fetch(photoUrl(it.src));
+  if (!res.ok) throw new Error(`下载原图失败（${res.status}）`);
+  const blob = await res.blob();
+  const img = await loadImage(blob);
+  let out;
+  try {
+    if (Math.max(img.naturalWidth, img.naturalHeight) <= PHOTO_PX && blob.size <= KEEP_BYTES) return 0;
+    await nextFrame();
+    const c = drawScaled(img, PHOTO_PX);
+    out = await canvasBlob(c, PHOTO_QUALITY);
+    c.width = c.height = 0; // 早点把画布的内存还回去
+  } finally {
+    URL.revokeObjectURL(img.src);
+  }
+  if (out.size >= blob.size) return 0; // 压不小就不换
+  const path = `${it.board}/${uid()}.jpg`;
+  await putFile(BUCKET, path, out, () => {});
+  // 写回去：拿这一行最新的图片列表，只换这一张。用 updated_at 对一下：
+  // 和你绑定的人刚好在改这个标签的话，不会把 TA 的改动盖掉，重新拿一次再换
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const [row] = await must(sb.from('restaurants').select('photos,updated_at').eq('id', it.rid));
+    const photos = (row?.photos || []).map((p) => (p.src === it.src ? { ...p, src: path } : p));
+    if (!row || !photos.some((p) => p.src === path)) { // 这张图（或这个标签）已经被删掉了
+      removeFiles([path]);
+      return 0;
+    }
+    const done = await must(sb.from('restaurants').update({ photos }).eq('id', it.rid).eq('updated_at', row.updated_at).select('id'));
+    if (done.length) {
+      await removePhotoFiles([{ src: it.src }]); // 原图没别的标签在用就删掉（缩略图还在用，留着）
+      return blob.size - out.size;
+    }
+  }
+  removeFiles([path]);
+  throw new Error('这个标签刚好有人在改，下次再压缩它');
+}
+
+function settingsPhotosHtml() {
+  const j = shrinkJob;
+  let body;
+  if (!j || j.phase === 'scan') {
+    body = '<p class="empty-note">正在看你的榜单里有多少大图…</p>';
+  } else if (j.phase === 'run') {
+    const pct = Math.round((100 * (j.done + j.failed)) / j.items.length);
+    body = `<div class="photo-progress"><div class="pp-row"><span>正在压缩第 ${j.pos} / ${j.items.length} 张…</span><span>省下 ${mbOf(j.saved)} MB</span></div>`
+      + `<div class="pp-bar"><i style="width:${pct}%"></i></div></div>`
+      + '<button type="button" class="ghost block shrink-btn" data-act="shrink-stop">停下</button>';
+  } else {
+    const result = j.phase === 'done'
+      ? `<p class="set-note${j.failed ? ' err' : ''}">压缩好了 ${j.done} 张，省下 ${mbOf(j.saved)} MB${j.failed ? `；有 ${j.failed} 张没成功${j.lastError ? `（${esc(j.lastError)}）` : ''}` : ''}。</p>`
+      : '';
+    body = j.items.length
+      ? `${result}<div class="shrink-sum"><b>${j.items.length}</b> 张大图，一共 <b>${mbOf(j.bytes)}</b> MB</div>`
+        + `<button type="button" class="primary block shrink-btn" data-act="shrink-start">${j.phase === 'done' ? '再试一次' : '开始压缩'}</button>`
+      : `${result}<p class="shrink-sum">你的榜单里没有需要压缩的大图了</p>`;
+  }
+  return `${settingsHead('压缩以前的大图')}
+    <p class="set-note">以前上传的是原图，一张好几 MB，打开、翻图都很慢。压缩以后长边 2048 像素，一张几百 KB，手机上看不出差别，缩略图不变。只处理你自己的榜单（和你绑定的人共用的也算），朋友的图要他们自己登录压缩。</p>
+    <p class="set-note">要先把原图下载一遍，建议连着 Wi-Fi；压缩的时候别关掉设置。</p>
+    ${body}`;
 }
 
 /* ---------- 榜单：添加（左上角下拉框、设置里）、改名、删除 ---------- */
@@ -3006,6 +3214,9 @@ function bindEvents() {
     else if (act === 'set-lists') setSettingsView('lists');
     else if (act === 'set-comments') setSettingsView('comments');
     else if (act === 'set-back') setSettingsView('main');
+    else if (act === 'set-photos') { setSettingsView('photos'); if (!shrinkJob) scanBigPhotos(); }
+    else if (act === 'shrink-start') runShrink();
+    else if (act === 'shrink-stop') { if (shrinkJob) shrinkJob.stop = true; b.disabled = true; b.textContent = '这张压完就停'; }
     else if (act === 'list-rename') startListRename(b.dataset.id);
     else if (act === 'list-rename-cancel') { listEditing = null; renderSettings(); }
     else if (act === 'list-delete') deleteList(b);
@@ -3041,7 +3252,12 @@ function bindEvents() {
     const v = e.target.closest('.vote');
     if (v && !v.disabled) castVote(v);
   });
-  $('#detailDialog').addEventListener('close', () => { detailId = null; });
+  // 细节关掉：把里面的图片清掉（大图很占内存）
+  $('#detailDialog').addEventListener('close', () => {
+    detailId = null;
+    detailCarousel = null;
+    $('#detailBody').innerHTML = '';
+  });
   // 看完大图回到细节弹窗：停在刚才看的那一张
   $('#photoViewer').addEventListener('close', () => {
     if (viewerCarousel && detailCarousel) detailCarousel.show(viewerCarousel.index());
@@ -3135,6 +3351,8 @@ function bindEvents() {
     settingsView = 'main';
     settingsData = null;
     listEditing = null;
+    if (shrinkJob) shrinkJob.stop = true; // 正在压缩图片：这张压完就停
+    shrinkJob = null;
   });
 
   // 留言框：发布 / 保存，打字时更新字数（重新画的时候字也不会丢）

@@ -323,7 +323,7 @@ begin
 end;
 $$;
 
--- 绑定两个人（只能在 SQL Editor 里运行）：select public.bind_users('whj', 'xxr');
+-- 绑定两个人（只能在 SQL Editor 里运行）：select public.bind_users('第一个用户名', '第二个用户名');
 -- 同名的榜单合成一份；互相留过的言（不算回复）删掉；合并后成了「给自己投票」的票删掉
 create or replace function public.bind_users(first_user text, second_user text)
 returns void
@@ -364,8 +364,8 @@ $$;
 
 -- ---------- 封闭榜单（只能在 SQL Editor 里运行） ----------
 --   select public.create_board('世间万物');              -- 建一个（已经有同名的就什么都不做）
---   select public.add_to_board('世间万物', 'whj');        -- 加一个成员（只加这个人，不加他绑定的人）
---   select public.remove_from_board('世间万物', 'whj');   -- 去掉一个成员（他写过的东西还在）
+--   select public.add_to_board('世间万物', '用户名');        -- 加一个成员（只加这个人，不加他绑定的人）
+--   select public.remove_from_board('世间万物', '用户名');   -- 去掉一个成员（他写过的东西还在）
 create or replace function public.create_board(board_name text)
 returns uuid
 language plpgsql
@@ -541,7 +541,7 @@ create policy "photos: 删能编辑的库里的" on storage.objects
 
 -- ---------- 封闭榜单「世间万物」 ----------
 -- 先建好，还没有成员。要谁能进去编辑，就一个一个加（用户名）：
---   select public.add_to_board('世间万物', 'whj');
+--   select public.add_to_board('世间万物', '用户名');
 select public.create_board('世间万物');
 
 commit;

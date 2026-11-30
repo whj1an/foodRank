@@ -459,14 +459,18 @@ dialog.sheet > form { padding-bottom: 0; }
   position: relative; overflow: hidden; border-radius: 10px; background: #0b0b0b;
   width: 100%; aspect-ratio: 1 / 1; max-height: 60vh; touch-action: pan-y;
 }
-.slides { position: absolute; inset: 0; display: flex; transition: transform .36s var(--ease-out); will-change: transform; backface-visibility: hidden; }
-.slides.dragging { transition: none; }
-.slide { position: relative; flex: 0 0 100%; height: 100%; }
-/* 整张图完整显示在框里（contain），不裁切；框比图宽或高的地方是黑边 */
+/* 轨道上只有 3 个格子（上一张、这一张、下一张）；手指拖着的时候才提示浏览器单独画这一层 */
+.slides { position: absolute; inset: 0; display: flex; transition: transform .36s var(--ease-out); }
+.slides.dragging { transition: none; will-change: transform; }
+/* 整张图完整显示在框里（contain），不裁切；框比图宽或高的地方是黑边。
+   格子先用缩略图垫底（一样完整显示），大图下载好了再淡入盖上去 */
+.slide { position: relative; flex: 0 0 100%; height: 100%; background: center / contain no-repeat; }
 .slide img {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
   display: block; -webkit-user-drag: none; user-select: none;
+  opacity: 0; transition: opacity .25s ease-out;
 }
+.slide.loaded img { opacity: 1; }
 /* 右下角的小图标：提示点一下可以看大图 */
 .zoom-hint {
   position: absolute; right: 8px; bottom: 8px; z-index: 2; width: 28px; height: 28px; border-radius: 50%;
@@ -548,7 +552,6 @@ dialog.viewer[open].closing { animation: fade-out .2s ease-in forwards; }
 .acct-actions { display: flex; gap: 8px; }
 .acct-actions button { flex: 1; padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 .acct-foot { margin-top: 20px; text-align: center; font-size: 13px; color: var(--muted); }
-.acct-settings { height: 44px; font-size: 15px; color: var(--muted); }
 
 /* 设置：一组一组的行（像手机的设置），子页面左上角「‹ 设置」返回 */
 .set-head { position: relative; min-height: 32px; }
@@ -579,6 +582,11 @@ button.set-row:active { background: var(--chip); filter: none; }
 .set-edit input, .set-add input { flex: 1; min-width: 0; padding: 7px 10px; }
 .set-add { display: flex; gap: 8px; margin-top: 10px; }
 .set-note { margin: 12px 4px 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.set-note.err { color: var(--danger); }
+/* 压缩以前的大图 */
+.shrink-sum { margin: 16px 4px 12px; font-size: 15px; color: var(--muted); }
+.shrink-sum b { color: var(--text); font-size: 18px; }
+.shrink-btn { margin-top: 12px; }
 .set-foot { margin: 18px 0 2px; text-align: center; font-size: 12px; color: var(--muted); }
 /* 管理评论：每条前面一个勾选框，可以多选一起删 */
 .cm-bar {

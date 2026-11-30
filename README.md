@@ -29,7 +29,7 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 
 - **Lists**: the title "锐评 ▾" opens a menu to switch lists; each list is ranked on its own. Your board starts with two lists, Ottawa and Toronto. "＋ 添加榜单" (Add list) at the bottom of the menu creates another (another city, bubble tea, movies…; up to 20 characters), which starts out empty. Anyone bound to you sees it too and can rank in it. Rename or delete lists under "设置" (Settings) → "编辑榜单" (Edit lists). When you open someone else's board, you land on their list with the same name as the one you're on, so going from your Toronto to a friend's board shows their Toronto.
 - **The list**: 10 rows (levels), plus a "待评" (to be rated) row at the bottom. New items go into 待评 in the order they were added.
-- **Reading**: tap an item to see its tier, full name, photos, details, and who added and ranked it, with voting at the bottom right. Photos are always shown whole, never cropped. Swipe left / right and they loop, so the first photo follows the last. Tap a photo to see it full screen, tap again to close. Full-screen photos follow your finger, a quick flick turns the page, and the photos on either side are prepared in advance.
+- **Reading**: tap an item to see its tier, full name, photos, details, and who added and ranked it, with voting at the bottom right. Photos are always shown whole, never cropped. Swipe left / right and they loop, so the first photo follows the last. Tap a photo to see it full screen, tap again to close. Photos show their small thumbnail first and switch to the full image once it has downloaded; swiping follows your finger, and a quick flick turns the page.
 - **Voting**: on someone else's list, the bottom right of an item's detail sheet has "赞同" (agree) on the left, the total in the middle, and "反对" (disagree) on the right. Everyone gets one vote per item: agree is +1, disagree is −1, the total starts at 0 and can go negative. Tap your vote again to take it back, or switch to the other one. Only the total is shown; nobody can see who voted which way. You can't vote on your own list, only see the total.
 - **Search**: type in the search box. Only items whose name or details match stay visible, highlighted and in their usual order; the rest are hidden. Tap × to clear.
 - **Ranking**: tap "编辑" (Edit). The page switches to a fresh, empty list plus the 待评 row. Long-press an item, drag it onto a row (the row lights up and shows where it will snap; in the 夯拉 style a label sits beside several rows, and it's the height of your finger that picks one), let go, and tap "完成" (Done) to save. Items ranked in the same batch sit left to right by when they were added, in front of the ones ranked earlier.
@@ -37,10 +37,11 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 - **Mistakes**: in an item's detail sheet, "编辑" changes its name / photos / details, "放回待评" moves it back to the 待评 row so you can rank it again, and "删除" deletes it.
 - **Friends' lists**: the "好友" (Friends) dropdown next to the search box shows everyone's board (two bound users count as one). Pick one to look at it; you can't change it. On someone else's board, the top of the page says "xxx 的榜单" (xxx's list; your own board doesn't show this). Tap the avatar next to it to see that person's stats: how many items they've added and ranked. "回到我的" (Back to mine) or "主页" (Home) in the bottom bar takes you back, and the browser's Back button also returns to the previous board. Visitors who aren't signed in get the dropdown too, still view-only; for them "主页" (Home) goes back to the site's default board (`homeUser`'s).
 - **Comments ("锐评锐评")**: the bottom of the page is a comment section that anyone can read. On someone else's board, tap "锐评锐评" to write a comment (plain text, up to 120 characters), as many as you like. Every comment has "回复" (Reply), and replies can be replied to as well. You can't leave a comment on your own board, but you can reply to what others leave there. You can "编辑" (edit) or "删除" (delete) your own; edited ones get an italic "（已编辑）" (edited). Deleting a comment also deletes the replies to it, and you're told how many before it happens; other comments are untouched. If the comment you're replying to is deleted by its author, you're told "评论已消失" (the comment is gone). You can't delete what others leave on your board. Tap a commenter's avatar or name to go to their board.
-- **世间万物 (members-only list)**: only the people you add can open it (see "Members-only lists" below). Members see it in the "好友" dropdown (with a small lock), and every member can add, rank and comment. The top of the page shows every member's avatar; tap one to see how many items that person has added and ranked in 世间万物. Non-members don't see it in the dropdown, can't open it from a link, and don't see its stats when they tap a member's avatar. There's no voting here, since every member can edit it.
-- **Settings**: "设置" on the right of the bottom bar on a phone, or the gear at the top right on a computer. It has edit lists (rename, delete, add), manage comments, change password, export backup, unbind and sign out:
+- **世间万物**: a list that only invited members can see and edit; members find it in the "好友" (Friends) dropdown.
+- **Settings**: "设置" on the right of the bottom bar on a phone, or the gear at the top right on a computer. It has edit lists (rename, delete, add), manage comments, shrink old photos, change password, export backup, unbind and sign out:
   - **Edit lists**: deleting a list also deletes the items in it, their photos and other people's votes, and can't be undone; anyone bound to you loses that list too. You have to keep at least one.
   - **Manage comments**: shows every comment and reply you've written, which board it's on, and whether anyone replied. Edit or delete them one at a time, or tick several (or "全选", select all) and delete them together. "去看看" (Go see) jumps to that comment on its board.
+  - **Shrink old photos** ("压缩以前的大图"): photos uploaded before this change are originals of several MB each, so they're slow to open and swipe. Tap "开始压缩" (Start) and the big ones on your own board are shrunk one at a time to 2048 px on the long side (a few hundred KB each), replacing the originals; thumbnails stay as they are. The originals are downloaded first, so Wi-Fi is a good idea. Friends shrink the photos on their own boards by signing in themselves.
 - **On a computer** (window 960px wide or more): the same site switches to a desktop layout. The list is wider and its rows wrap onto new lines instead of scrolling sideways. There's no bottom bar: the add button is the round "+" at the bottom right, and Settings and your account are at the top right. Clicking an item opens its details in the middle of the page, with ‹ › buttons (or the arrow keys) for photos; click a photo to see it full screen; Esc closes it. Adding, deleting and ranking (drag with the mouse) work exactly as on the phone.
 
 ### Rating styles
@@ -108,21 +109,9 @@ Switch with the buttons above the list; each browser remembers its own choice. T
    The second person moves into the first person's board, bringing along anything they'd already added. Lists with the same name (ignoring case, e.g. both have Ottawa) are merged into one; the others move over whole. Comments the two of them left on each other's boards are deleted (you can't comment on your own board), along with the replies to them, and comments others left for the second person move over. Votes the two of them cast on each other's items are deleted too (you can't vote on your own). If more of your friends are couples, run it once per couple.
 3. Refresh the page. "设置" (Settings) should now show "取消和 … 的绑定" (Unbind from …).
 
-## 3. Members-only lists (世间万物)
+Members of 世间万物 are added in the SQL Editor too; see the comments at the end of `supabase/schema.sql`.
 
-Both `schema.sql` and `upgrade-lists.sql` create a list called "世间万物" with no members yet. Add the people who should get in, one username at a time, in the Supabase **SQL Editor**:
-
-```sql
-select public.add_to_board('世间万物', 'whj');
-select public.add_to_board('世间万物', 'xxr');
-```
-
-- Only that person is added, not whoever they're bound to: if D and E are bound and you only add D, E still can't get in.
-- To remove someone: `select public.remove_from_board('世间万物', 'username');` (what they wrote stays).
-- To make another members-only list: `select public.create_board('name');`, then add people with `add_to_board('name', 'username')`.
-- These commands only work in the SQL Editor; the website can't call them.
-
-## 4. Try it locally
+## 3. Try it locally
 
 ```bash
 python3 -m http.server 5173
@@ -130,7 +119,7 @@ python3 -m http.server 5173
 
 Open <http://localhost:5173>. It uses the same Supabase database as the live site.
 
-## 5. Publish online (Vercel)
+## 4. Publish online (Vercel)
 
 1. Create a repository on GitHub and push this folder to it
 2. Sign in to <https://vercel.com> with GitHub → **Add New… → Project** → choose the repository
@@ -139,21 +128,21 @@ Open <http://localhost:5173>. It uses the same Supabase database as the live sit
 
 From then on, every `git push` updates the site automatically.
 
-> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=12` → `?v=13`), otherwise phone browsers may keep using the old cached copy.
+> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=13` → `?v=14`), otherwise phone browsers may keep using the old cached copy.
 
 > **When a change also needs new SQL**: run the SQL in Supabase first, then push the code. The new page doesn't work against the old database (it tells you which SQL file to run).
 
-## 6. Use it on your phone
+## 5. Use it on your phone
 
 - **Android**: open the URL in Chrome → menu → **Add to Home screen**
 - **iPhone**: open the URL in Safari → Share → **Add to Home Screen**
 
 ## Things to keep in mind
 
-- The site is publicly viewable: anyone with the URL can see the boards, photos, details and comments without signing in (every user's board opens with `?u=username`), so don't put anything too personal in them. The exception is a members-only list like 世间万物: its items, details and comments are visible to members only. Its photo files, though, sit in the same public photo bucket as everything else; their links contain a random string, so nobody can see them without the link.
+- The site is publicly viewable: anyone with the URL can see the boards, photos, details and comments without signing in (every user's board opens with `?u=username`), so don't put anything too personal in them. Only 世间万物 is limited to its members.
 - **Photos are shrunk before upload**: anything longer than 2048 px on the long side is scaled down to 2048 (sharp enough for full-screen viewing on phones and computers) and saved as JPG, usually a few hundred KB, so uploads are quick and full-screen swiping stays smooth. JPG / PNG files that are already small (at most 2048 px on the long side and 1.5 MB) are uploaded as they are. GIFs up to 8 MB are uploaded as they are too, and still animate. To change the size, edit `PHOTO_PX` at the top of `app.js`.
 - **Photo location is removed before upload.** Phone photos often record where they were taken (GPS), and photos on the site can be downloaded by anyone. Shrunk photos are redrawn from scratch, so none of the original's metadata (location, time, etc.) comes along. JPGs uploaded as they are have the GPS data in EXIF wiped and XMP / IPTC (which can also name a place) blanked, with the pixels unchanged; PNGs lose their metadata and text chunks. HEIC is converted to JPG, which also makes it viewable outside Safari.
-- The free Supabase plan includes 1 GB of storage; at a few hundred KB per photo that's roughly two to three thousand photos. Each photo also gets a small thumbnail for the list. Photos uploaded before this change keep their original size.
+- The free Supabase plan includes 1 GB of storage; at a few hundred KB per photo that's roughly two to three thousand photos. Each photo also gets a small thumbnail for the list. Older photos uploaded at original size can be shrunk under "设置" (Settings) → "压缩以前的大图" (Shrink old photos), which makes them much quicker to open and frees up space.
 - If a photo can't be opened by the browser (for example HEIC in Chrome), the page says so; pick a JPG or PNG instead.
 - Free Supabase projects **pause after 7 days without any visits**. Click Restore in the dashboard to bring it back; no data is lost.
 - Use "导出备份" (Export backup) in Settings now and then to save a JSON copy (every list and its items; photos are saved as links).

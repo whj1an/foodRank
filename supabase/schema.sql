@@ -394,7 +394,7 @@ end;
 $$;
 
 -- 绑定两个人（只能在 SQL Editor 里运行，网页调用不了）：
---   select public.bind_users('whj', 'xxr');
+--   select public.bind_users('第一个用户名', '第二个用户名');
 -- 第二个人搬进第一个人的库，第二个人原来库里的东西也一起搬过去，以后两人共用一份。
 -- 榜单：同名的（不分大小写，比如两边都有 Ottawa）合成一份，其他的整份搬过去。
 -- 留言：两人以前给对方榜单留的言（不算回复），合并以后成了「自己评自己」，删掉（回复它们的也一起删）；
@@ -438,8 +438,8 @@ $$;
 
 -- 封闭榜单（只能在 SQL Editor 里运行）：
 --   select public.create_board('世间万物');              -- 建一个（已经有同名的就什么都不做）
---   select public.add_to_board('世间万物', 'whj');        -- 加一个成员（加的是这个人，不是他绑定的人）
---   select public.remove_from_board('世间万物', 'whj');   -- 去掉一个成员（他写过的东西还在）
+--   select public.add_to_board('世间万物', '用户名');        -- 加一个成员（加的是这个人，不是他绑定的人）
+--   select public.remove_from_board('世间万物', '用户名');   -- 去掉一个成员（他写过的东西还在）
 create function public.create_board(board_name text)
 returns uuid
 language plpgsql
@@ -659,5 +659,5 @@ create policy "avatars: 删自己的" on storage.objects
 
 -- ---------- 封闭榜单「世间万物」 ----------
 -- 先建好，还没有成员。要谁能进去编辑，就在 SQL Editor 里一个一个加（用户名）：
---   select public.add_to_board('世间万物', 'whj');
+--   select public.add_to_board('世间万物', '用户名');
 select public.create_board('世间万物');
