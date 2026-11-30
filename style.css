@@ -587,6 +587,7 @@ button.set-row:active { background: var(--chip); filter: none; }
 .shrink-sum { margin: 16px 4px 12px; font-size: 15px; color: var(--muted); }
 .shrink-sum b { color: var(--text); font-size: 18px; }
 .shrink-btn { margin-top: 12px; }
+.set-link { display: inline-block; margin: 10px 4px 0; font-size: 13px; color: var(--muted); }
 .set-foot { margin: 18px 0 2px; text-align: center; font-size: 12px; color: var(--muted); }
 /* 管理评论：每条前面一个勾选框，可以多选一起删 */
 .cm-bar {

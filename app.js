@@ -2398,6 +2398,7 @@ function renderSettings() {
   if (settingsView === 'lists') body.innerHTML = settingsListsHtml(typedNew || '');
   else if (settingsView === 'comments') body.innerHTML = settingsCommentsHtml();
   else if (settingsView === 'photos') body.innerHTML = settingsPhotosHtml();
+  else if (settingsView === 'backup') body.innerHTML = settingsBackupHtml();
   else body.innerHTML = settingsMainHtml();
 }
 
@@ -2431,7 +2432,7 @@ function settingsMainHtml() {
     <p class="set-group">账户</p>
     <div class="set-list">
       <button type="button" class="set-row" data-act="password"><span class="set-name">改密码</span>${CHEVRON}</button>
-      <button type="button" class="set-row" data-act="export"><span class="set-name">导出备份</span><span class="set-val">下载一份 JSON</span></button>
+      <button type="button" class="set-row" data-act="set-backup"><span class="set-name">导出备份</span><span class="set-val">文字资料，或连图片一起打包</span>${CHEVRON}</button>
       ${others.length ? `<button type="button" class="set-row" data-act="unbind"><span class="set-name">取消和 ${esc(others.map(displayName).join('、'))} 的绑定</span></button>` : ''}
       <button type="button" class="set-row danger-row" data-act="logout"><span class="set-name">退出登录</span></button>
     </div>
@@ -2603,6 +2604,7 @@ function focusComment() {
    一次只处理一张（不占太多内存）；中途关掉设置就停下，下次进来接着压剩下的。 */
 let shrinkJob = null; // { phase: scan 检查中 / ready 等着开始 / run 压缩中 / done 压完了, items, bytes, pos, done, failed, saved, stop }
 const mbOf = (bytes) => (bytes / 1048576).toFixed(1);
+const sizeText = (bytes) => (bytes >= 1048576 ? `${mbOf(bytes)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
 function shrinkSummary() {
   const j = shrinkJob;
@@ -2723,6 +2725,7 @@ function settingsPhotosHtml() {
     const pct = Math.round((100 * (j.done + j.failed)) / j.items.length);
     body = `<div class="photo-progress"><div class="pp-row"><span>正在压缩第 ${j.pos} / ${j.items.length} 张…</span><span>省下 ${mbOf(j.saved)} MB</span></div>`
       + `<div class="pp-bar"><i style="width:${pct}%"></i></div></div>`
+      + '<p class="set-note">压缩的时候别关掉设置（关掉就会停下，下次进来可以接着压）。</p>'
       + '<button type="button" class="ghost block shrink-btn" data-act="shrink-stop">停下</button>';
   } else {
     const result = j.phase === 'done'
@@ -2734,8 +2737,9 @@ function settingsPhotosHtml() {
       : `${result}<p class="shrink-sum">你的榜单里没有需要压缩的大图了</p>`;
   }
   return `${settingsHead('压缩以前的大图')}
-    <p class="set-note">以前上传的是原图，一张好几 MB，打开、翻图都很慢。压缩以后长边 2048 像素，一张几百 KB，手机上看不出差别，缩略图不变。只处理你自己的榜单（和你绑定的人共用的也算），朋友的图要他们自己登录压缩。</p>
-    <p class="set-note">要先把原图下载一遍，建议连着 Wi-Fi；压缩的时候别关掉设置。</p>
+    <p class="set-note">如果点开图片感觉到明显卡顿，请尝试压缩图片，压缩后画质会略微降低但不影响观感（此操作仅影响当前榜单）</p>
+    <p class="set-note">必要时请备份或下载原图。</p>
+    <button type="button" class="link set-link" data-act="set-backup">去导出备份（可以连原图一起打包）</button>
     ${body}`;
 }
 
@@ -2862,13 +2866,19 @@ async function unbind(btn) {
   });
 }
 
-// 导出自己那个库（就算现在正在看别人的）：所有榜单和里面的标签
-function exportBackup() {
+/* ---------- 导出备份（设置 → 导出备份） ----------
+   导出自己那个库（就算现在正在看别人的）：所有榜单和里面的标签。两种：
+   - 只导出文字资料：一个 JSON，图片只存链接；
+   - 连图片一起打包：一个 ZIP，里面是 backup.json 和每张图的文件（按「图片/榜单/标签/1.jpg」分好文件夹）。
+     ZIP 在浏览器里自己拼，不用额外的库；只「存」不再压缩（JPG 本来就压缩过了）。 */
+let backupJob = null; // { phase: size 算大小 / ready / run 下载中 / zip 打包中 / done, items, bytes, pos, got, failed, stop }
+
+// backup.json 的内容。files = 标签 id → 它的图片在 ZIP 里的路径（只导出 JSON 时没有）
+function backupData(files = null) {
   const me = state.me;
-  if (!me) return;
   const lists = listsOf(me.board_id);
   const listName = (id) => lists.find((l) => l.id === id)?.name || null;
-  const data = {
+  return {
     app: 'ruiping',
     version: 5,
     exported_at: new Date().toISOString(),
@@ -2881,14 +2891,212 @@ function exportBackup() {
       created_by: usernameOf(r.created_by),
       ranked_by: r.ranked_by ? usernameOf(r.ranked_by) : null,
       photo_urls: (r.photos || []).map((p) => photoUrl(p.src)),
+      ...(files ? { photo_files: files.get(r.id) || [] } : {}),
     })),
   };
-  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+}
+
+// 让浏览器把一个文件存下来（大文件要给它一点时间开始下载，再收回链接）
+function saveFile(blob, name) {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `ruiping-backup-${today()}.json`;
+  a.download = name;
   a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
+function exportBackup() {
+  if (!state.me) return;
+  saveFile(new Blob([JSON.stringify(backupData(), null, 2)], { type: 'application/json' }), `ruiping-backup-${today()}.json`);
+  toast('备份开始下载了');
+}
+
+// 文件夹、文件名里不能有的字符换成 _
+const safeName = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || '未命名';
+
+// 要打包的每张图：在 ZIP 里叫「图片/榜单/标签/1.jpg」（同一份榜单里同名的标签加上 (2)、(3)）
+function backupPhotos() {
+  const lists = listsOf(state.me.board_id);
+  const used = new Set();
+  const out = [];
+  [...state.myRestaurants].sort(byCreated).forEach((r) => {
+    const photos = r.photos || [];
+    if (!photos.length) return;
+    const folder = `图片/${safeName(lists.find((l) => l.id === r.list_id)?.name || '其他')}`;
+    let dir = `${folder}/${safeName(r.name)}`;
+    for (let k = 2; used.has(dir.toLowerCase()); k++) dir = `${folder}/${safeName(r.name)} (${k})`;
+    used.add(dir.toLowerCase());
+    photos.forEach((p, i) => {
+      const ext = (String(p.src).split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+      out.push({ rid: r.id, src: p.src, name: `${dir}/${i + 1}.${ext}`, size: 0 });
+    });
+  });
+  return out;
+}
+
+// 先算一下图片一共多大（只问文件大小，不下载）
+async function scanBackup() {
+  const job = { phase: 'size', items: backupPhotos(), bytes: 0, pos: 0, got: 0, failed: 0, stop: false };
+  backupJob = job;
+  renderSettings();
+  const sizes = await mapLimit(job.items, 6, async (it) => {
+    try {
+      const res = await fetch(photoUrl(it.src), { method: 'HEAD' });
+      return res.ok ? Number(res.headers.get('content-length')) || 0 : 0;
+    } catch {
+      return 0;
+    }
+  });
+  if (backupJob !== job) return;
+  job.items.forEach((it, k) => { it.size = sizes[k]; });
+  job.bytes = sizes.reduce((s, n) => s + n, 0);
+  job.phase = 'ready';
+  if ($('#settingsDialog').open) renderSettings();
+}
+
+// 下载每张图（同时 3 张），拼成 ZIP，交给浏览器存下来
+async function runBackupZip() {
+  const job = backupJob;
+  if (!job || !['ready', 'done'].includes(job.phase)) return;
+  Object.assign(job, { phase: 'run', pos: 0, got: 0, failed: 0, stop: false });
+  renderSettings();
+  const files = new Array(job.items.length);
+  await mapLimit(job.items, 3, async (it, k) => {
+    if (job.stop || backupJob !== job) return;
+    try {
+      const res = await fetch(photoUrl(it.src));
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      files[k] = { name: it.name, blob: await res.blob() };
+      job.got += files[k].blob.size;
+    } catch (e) {
+      console.warn('图片没下载下来', it.src, e);
+      job.failed++;
+    }
+    job.pos++;
+    soon(() => { if (backupJob === job && settingsView === 'backup' && $('#settingsDialog').open) renderSettings(); });
+  });
+  if (backupJob !== job) return; // 设置关了：不要了
+  if (job.stop) {
+    job.phase = 'ready';
+    renderSettings();
+    toast('已经停下，没有导出');
+    return;
+  }
+  job.phase = 'zip';
+  renderSettings();
+  await nextFrame();
+  const where = new Map(); // 标签 id → 它的图片在 ZIP 里的路径
+  job.items.forEach((it, k) => {
+    if (!files[k]) return;
+    if (!where.has(it.rid)) where.set(it.rid, []);
+    where.get(it.rid).push(it.name);
+  });
+  const json = new Blob([JSON.stringify(backupData(where), null, 2)], { type: 'application/json' });
+  const zip = await makeZip([{ name: 'backup.json', blob: json }, ...files.filter(Boolean)]);
+  if (backupJob !== job) return;
+  saveFile(zip, `ruiping-backup-${today()}.zip`);
+  job.phase = 'done';
+  job.zipSize = zip.size;
+  renderSettings();
+  toast(job.failed ? `打包好了，开始下载；有 ${job.failed} 张图没下载下来` : '打包好了，开始下载', !!job.failed);
+}
+
+// CRC-32：ZIP 里每个文件都要带一个校验码
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+// 拼一个最简单的 ZIP：每个文件「存」进去（不再压缩），文件名用 UTF-8（中文名在电脑、手机上解压都正常）。
+// files = [{ name: 'ZIP 里的路径', blob }]。文件内容直接用原来的 Blob 拼，不在内存里再复制一份
+async function makeZip(files) {
+  const enc = new TextEncoder();
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const f of files) {
+    const crc = crc32(new Uint8Array(await f.blob.arrayBuffer()));
+    const size = f.blob.size;
+    const name = enc.encode(f.name);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true); // 文件头
+    local.setUint16(4, 20, true); // 解压需要的版本 2.0
+    local.setUint16(6, 0x0800, true); // 文件名是 UTF-8
+    local.setUint16(8, 0, true); // 0 = 只存不压缩
+    local.setUint16(10, time, true);
+    local.setUint16(12, date, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, size, true); // 压缩后大小
+    local.setUint32(22, size, true); // 原来大小
+    local.setUint16(26, name.length, true);
+    local.setUint16(28, 0, true);
+    parts.push(local.buffer, name, f.blob);
+    const dir = new DataView(new ArrayBuffer(46));
+    dir.setUint32(0, 0x02014b50, true); // 目录里的一条
+    dir.setUint16(4, 20, true);
+    dir.setUint16(6, 20, true);
+    dir.setUint16(8, 0x0800, true);
+    dir.setUint16(10, 0, true);
+    dir.setUint16(12, time, true);
+    dir.setUint16(14, date, true);
+    dir.setUint32(16, crc, true);
+    dir.setUint32(20, size, true);
+    dir.setUint32(24, size, true);
+    dir.setUint16(28, name.length, true);
+    dir.setUint32(42, offset, true); // 这个文件的文件头在 ZIP 里的位置
+    central.push(dir.buffer, name);
+    offset += 30 + name.length + size;
+  }
+  const dirSize = central.reduce((s, p) => s + p.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); // 目录结束
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, dirSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
+}
+
+function settingsBackupHtml() {
+  const j = backupJob;
+  const n = j?.items.length || 0;
+  let zip;
+  if (!j || j.phase === 'size') {
+    zip = '<p class="empty-note">正在算图片一共多大…</p>';
+  } else if (j.phase === 'run') {
+    const pct = n ? Math.round((100 * j.pos) / n) : 100;
+    zip = `<div class="photo-progress"><div class="pp-row"><span>正在下载图片 ${j.pos} / ${n}</span><span>${sizeText(j.got)}</span></div>`
+      + `<div class="pp-bar"><i style="width:${pct}%"></i></div></div>`
+      + '<p class="set-note">打包的时候别关掉设置（关掉就会停下）。</p>'
+      + '<button type="button" class="ghost block shrink-btn" data-act="backup-stop">停下</button>';
+  } else if (j.phase === 'zip') {
+    zip = '<p class="empty-note">图片都下载好了，正在打包…</p>';
+  } else {
+    const done = j.phase === 'done'
+      ? `<p class="set-note${j.failed ? ' err' : ''}">打包好了（${sizeText(j.zipSize)}），已经开始下载${j.failed ? `；有 ${j.failed} 张图没下载下来，可以再打包一次` : ''}。</p>`
+      : '';
+    zip = n
+      ? `${done}<button type="button" class="primary block shrink-btn" data-act="backup-zip">连图片一起打包（ZIP，${n} 张图，约 ${sizeText(j.bytes)}）</button>`
+      : `${done}<p class="set-note">你的榜单里还没有图片，只导出文字资料就行。</p>`;
+  }
+  return `${settingsHead('导出备份')}
+    <p class="set-note">把你自己榜单里的所有标签（所有榜单都算）存成文件，放在自己的电脑或手机里。</p>
+    <button type="button" class="ghost block shrink-btn" data-act="backup-json">只导出文字资料（JSON，很小，图片只存链接）</button>
+    ${zip}
+    <p class="set-note">ZIP 里有 backup.json 和每张图的原文件，按「图片 / 榜单 / 标签」分好文件夹。图片多的话文件比较大，建议在电脑上、连着 Wi-Fi 导出。压缩以前的大图之前先打包一份，就能留住原图。</p>`;
 }
 
 /* ---------- 留言（锐评锐评）：在页面最下面 ----------
@@ -3217,6 +3425,10 @@ function bindEvents() {
     else if (act === 'set-photos') { setSettingsView('photos'); if (!shrinkJob) scanBigPhotos(); }
     else if (act === 'shrink-start') runShrink();
     else if (act === 'shrink-stop') { if (shrinkJob) shrinkJob.stop = true; b.disabled = true; b.textContent = '这张压完就停'; }
+    else if (act === 'set-backup') { setSettingsView('backup'); if (!backupJob) scanBackup(); }
+    else if (act === 'backup-json') exportBackup();
+    else if (act === 'backup-zip') runBackupZip();
+    else if (act === 'backup-stop') { if (backupJob) backupJob.stop = true; b.disabled = true; b.textContent = '正在停下…'; }
     else if (act === 'list-rename') startListRename(b.dataset.id);
     else if (act === 'list-rename-cancel') { listEditing = null; renderSettings(); }
     else if (act === 'list-delete') deleteList(b);
@@ -3353,6 +3565,8 @@ function bindEvents() {
     listEditing = null;
     if (shrinkJob) shrinkJob.stop = true; // 正在压缩图片：这张压完就停
     shrinkJob = null;
+    if (backupJob) backupJob.stop = true; // 正在打包备份：停下，不要了
+    backupJob = null;
   });
 
   // 留言框：发布 / 保存，打字时更新字数（重新画的时候字也不会丢）

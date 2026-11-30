@@ -41,7 +41,8 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 - **Settings**: "设置" on the right of the bottom bar on a phone, or the gear at the top right on a computer. It has edit lists (rename, delete, add), manage comments, shrink old photos, change password, export backup, unbind and sign out:
   - **Edit lists**: deleting a list also deletes the items in it, their photos and other people's votes, and can't be undone; anyone bound to you loses that list too. You have to keep at least one.
   - **Manage comments**: shows every comment and reply you've written, which board it's on, and whether anyone replied. Edit or delete them one at a time, or tick several (or "全选", select all) and delete them together. "去看看" (Go see) jumps to that comment on its board.
-  - **Shrink old photos** ("压缩以前的大图"): photos uploaded before this change are originals of several MB each, so they're slow to open and swipe. Tap "开始压缩" (Start) and the big ones on your own board are shrunk one at a time to 2048 px on the long side (a few hundred KB each), replacing the originals; thumbnails stay as they are. The originals are downloaded first, so Wi-Fi is a good idea. Friends shrink the photos on their own boards by signing in themselves.
+  - **Shrink old photos** ("压缩以前的大图"): photos uploaded before this change are originals of several MB each, so they're slow to open and swipe. Tap "开始压缩" (Start) and the big ones on your own board are shrunk one at a time to 2048 px on the long side (a few hundred KB each), replacing the originals; thumbnails stay as they are. The originals are downloaded first, so Wi-Fi is a good idea. Friends shrink the photos on their own boards by signing in themselves. Shrinking deletes the originals; to keep them, first use "导出备份" (Export backup) to package them with your data.
+  - **Export backup** ("导出备份"): export just the data (a small JSON file; photos are saved as links), or package everything with the photos into one ZIP (every photo's file, in folders by "图片 / list / item", plus backup.json). With many photos the ZIP gets large, so export it on a computer, ideally on Wi-Fi.
 - **On a computer** (window 960px wide or more): the same site switches to a desktop layout. The list is wider and its rows wrap onto new lines instead of scrolling sideways. There's no bottom bar: the add button is the round "+" at the bottom right, and Settings and your account are at the top right. Clicking an item opens its details in the middle of the page, with ‹ › buttons (or the arrow keys) for photos; click a photo to see it full screen; Esc closes it. Adding, deleting and ranking (drag with the mouse) work exactly as on the phone.
 
 ### Rating styles
@@ -128,7 +129,7 @@ Open <http://localhost:5173>. It uses the same Supabase database as the live sit
 
 From then on, every `git push` updates the site automatically.
 
-> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=13` → `?v=14`), otherwise phone browsers may keep using the old cached copy.
+> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=14` → `?v=15`), otherwise phone browsers may keep using the old cached copy.
 
 > **When a change also needs new SQL**: run the SQL in Supabase first, then push the code. The new page doesn't work against the old database (it tells you which SQL file to run).
 
@@ -145,7 +146,7 @@ From then on, every `git push` updates the site automatically.
 - The free Supabase plan includes 1 GB of storage; at a few hundred KB per photo that's roughly two to three thousand photos. Each photo also gets a small thumbnail for the list. Older photos uploaded at original size can be shrunk under "设置" (Settings) → "压缩以前的大图" (Shrink old photos), which makes them much quicker to open and frees up space.
 - If a photo can't be opened by the browser (for example HEIC in Chrome), the page says so; pick a JPG or PNG instead.
 - Free Supabase projects **pause after 7 days without any visits**. Click Restore in the dashboard to bring it back; no data is lost.
-- Use "导出备份" (Export backup) in Settings now and then to save a JSON copy (every list and its items; photos are saved as links).
+- Use "设置" (Settings) → "导出备份" (Export backup) now and then to save a copy: the data-only export saves photos as links; to keep the photos themselves, choose "连图片一起打包" (package with photos).
 - The bottom of every page carries a small note: "纯主观榜单，请理性看待" (purely subjective rankings, please take them with a grain of salt).
 
 ## FAQ
