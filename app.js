@@ -13,6 +13,89 @@
 
 const cfg = window.FOODRANK_CONFIG || {};
 
+/* ---------- 语言：中文 / English ----------
+   界面上的文字都写成 T`中文`。中文版原样显示；英文版到 lang-en.js 里按这句中文找翻译，
+   找不到就还是显示中文（控制台里会提醒）。句子里的 ${变量} 在词典里依次写成 {0}、{1}……
+   大家自己写的东西（标签、细节、留言、榜单的名字）不翻译。
+   第一次打开时让用户自己选（askLang），这台设备会记住，以后在「设置」里换。
+   链接带 ?lang=en（或 zh）：还没选过的人直接用这种语言，不再问；选过的人还是用自己选的 */
+const LANG_KEY = 'ruiping.lang';
+const CHOSEN_LANG = (() => { // 'zh' / 'en'；null = 还没选过
+  const url = new URL(location.href);
+  const asked = url.searchParams.get('lang');
+  if (asked != null) {
+    url.searchParams.delete('lang');
+    history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  }
+  const lang = [lsGet(LANG_KEY), asked].find((x) => x === 'zh' || x === 'en') || null;
+  if (lang) lsSet(LANG_KEY, lang);
+  return lang;
+})();
+const LANG = CHOSEN_LANG || 'zh';
+const EN = LANG === 'en' ? window.FOODRANK_EN || {} : null;
+function T(strings, ...values) {
+  const key = strings.reduce((s, part, k) => `${s}{${k - 1}}${part}`);
+  const en = EN?.[key];
+  if (typeof en === 'function') return en(...values); // 单数、复数不一样的句子写成函数
+  if (EN && en == null) console.warn('还没有英文翻译：', key);
+  return (en ?? key).replace(/\{(\d+)\}/g, (_m, k) => values[k]);
+}
+// 换语言：记住，然后重新打开页面。网址也带上 ?lang=，这样记不住的时候（比如无痕模式）也能换
+function setLang(lang) {
+  if (lang === LANG) return;
+  if (commentDraft?.text.trim() && !confirm(T`正在写的留言还没发，换语言会丢掉。继续吗？`)) return;
+  const busy = shrinkJob?.phase === 'run' || ['run', 'zip'].includes(backupJob?.phase);
+  if (busy && !confirm(T`正在压缩图片或者打包备份，换语言会停下。继续吗？`)) return;
+  lsSet(LANG_KEY, lang);
+  const url = new URL(location.href);
+  url.searchParams.set('lang', lang);
+  location.replace(url);
+}
+// 第一次打开：先选语言。两种语言都写上，所以不用翻译；点背景、按 Esc 都关不掉，要选一个
+// （安卓的「返回」可能关得掉：这次先用中文，没记住，下次打开再问）
+function askLang() {
+  const dlg = document.createElement('dialog');
+  dlg.id = 'langDialog';
+  dlg.className = 'sheet';
+  dlg.setAttribute('aria-labelledby', 'langTitle');
+  dlg.innerHTML = `<div>
+      <h2 id="langTitle" tabindex="-1" autofocus>选择语言 <span lang="en">Choose your language</span></h2>
+      <button type="button" class="ghost block" data-lang="zh">中文</button>
+      <button type="button" class="ghost block" data-lang="en" lang="en">English</button>
+      <p class="set-note">以后可以在「设置」里换<br><span lang="en">You can change this later in Settings</span></p>
+    </div>`;
+  dlg.addEventListener('cancel', (e) => e.preventDefault());
+  dlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); }); // Chrome 有时不发 cancel 就直接关
+  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('click', (e) => {
+    const lang = e.target.closest('[data-lang]')?.dataset.lang;
+    if (!lang) return;
+    if (lang !== LANG) return setLang(lang);
+    lsSet(LANG_KEY, lang); // 页面本来就是中文，不用重新打开
+    closeSheet(dlg);
+  });
+  document.body.append(dlg);
+  openSheet(dlg);
+}
+// index.html 里写死的文字：打开英文版时换一遍
+function translatePage() {
+  if (!EN) return;
+  const HAN = /[\u4e00-\u9fff]/;
+  const tr = (text) => { const s = text.trim(); return text.replace(s, () => T([s])); };
+  document.documentElement.lang = 'en';
+  document.title = tr(document.title);
+  const appName = $('meta[name="apple-mobile-web-app-title"]');
+  appName.content = tr(appName.content);
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const n = walker.currentNode;
+    if (HAN.test(n.nodeValue) && n.parentElement.tagName !== 'SCRIPT') n.nodeValue = tr(n.nodeValue);
+  }
+  ['placeholder', 'aria-label', 'title'].forEach((a) => $$(`body [${a}]`).forEach((el) => {
+    if (HAN.test(el.getAttribute(a))) el.setAttribute(a, tr(el.getAttribute(a)));
+  }));
+}
+
 /* ---------- 评级：10 个等级，三种样式 ---------- */
 // 字母样式：下标 = 等级（10 最好，1 最差）
 const LETTERS = [null, 'F', 'E', 'D-', 'D', 'C-', 'C', 'B-', 'B', 'A-', 'A'];
@@ -20,17 +103,17 @@ const LETTERS = [null, 'F', 'E', 'D-', 'D', 'C-', 'C', 'B-', 'B', 'A-', 'A'];
 // 10、8、6、4、2、1 这 6 行正对着一个名字；9、7、5、3 这 4 行夹在上下两个名字中间，
 // 左边的分界线正好从这一行的正中间穿过（比如 9 就是「夯和顶级之间」）
 const TIERS = [
-  { name: '夯', level: 10 },
-  { name: '顶级', level: 8 },
-  { name: '人上人', level: 6 },
+  { name: T`夯`, level: 10 },
+  { name: T`顶级`, level: 8 },
+  { name: T`人上人`, level: 6 },
   { name: 'NPC', level: 4 },
-  { name: '拉', level: 2 },
-  { name: '拉完了', level: 1 },
+  { name: T`拉`, level: 2 },
+  { name: T`拉完了`, level: 1 },
 ];
 const TIER_AT = Object.fromEntries(TIERS.map((t) => [t.level, t.name]));
 // 夯拉样式下某个等级的叫法：正对名字的就是这个名字，夹在中间的叫「夯和顶级之间」（英文名两边留空格）
 const tierName = (level) => TIER_AT[level]
-  || `${TIER_AT[level + 1]}和${TIER_AT[level - 1]}之间`.replace(/([a-z]+)/gi, ' $1 ').replace(/\s+/g, ' ').trim();
+  || T`${TIER_AT[level + 1]}和${TIER_AT[level - 1]}之间`.replace(/([a-z]+)/gi, ' $1 ').replace(/\s+/g, ' ').trim();
 const LEVELS_BEST_FIRST = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
 // 排行榜的 grid 里，每个等级占两个「半行」：10 在第 1、2 个半行，1 在第 19、20 个。
 // 这样夯拉样式左边的名字可以从半行开始、到半行结束
@@ -71,13 +154,13 @@ const AVATAR_PX = 256; // 头像裁成 256×256 的 JPG：手机高清屏上也�
 const MAX_NICK = 20;
 const MAX_LIST = 20;
 const MAX_COMMENT = 120;
-const FRIENDS_HINT = '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-friends.sql';
-const LISTS_HINT = '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-lists.sql';
+const FRIENDS_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-friends.sql`;
+const LISTS_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-lists.sql`;
 // 添加时「名称」框里的灰色提示字，每次随机一句
-const NAME_HINTS = ['到此一游', '好吃么', '今天吃什么了', '饿！！！！', '饭！！！！', '请不要往排行榜里投毒',
-  '我靠好饿', '你们今天想恶评点什么？', '好言难劝饿死鬼', ':P', '吃饱了？'];
+const NAME_HINTS = [T`到此一游`, T`好吃么`, T`今天吃什么了`, T`饿！！！！`, T`饭！！！！`, T`请不要往排行榜里投毒`,
+  T`我靠好饿`, T`你们今天想恶评点什么？`, T`好言难劝饿死鬼`, ':P', T`吃饱了？`];
 // 「锐评锐评」留言框里的灰色提示字，每次随机一句
-const COMMENT_HINTS = ['野榜', '锐评你的锐评', '到此一游', '吃这么多？'];
+const COMMENT_HINTS = [T`野榜`, T`锐评你的锐评`, T`到此一游`, T`吃这么多？`];
 
 /* ---------- 状态 ---------- */
 let sb = null;
@@ -122,6 +205,14 @@ const newestFirst = (a, b) => (b.created_at || '').localeCompare(a.created_at ||
 const byListOrder = (a, b) => byCreated(a, b) || a.name.localeCompare(b.name);
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 换掉一块的 HTML；和上次画的一模一样就不动它（图片不会闪，横着滑到哪儿也还在哪儿）。
+// 用它画的那几块都只能用它画；在外面直接动过里面的元素（比如拖标签），就传 force 重新画一遍
+const drawn = new WeakMap();
+function setHtml(el, html, force = false) {
+  if (!force && drawn.get(el) === html) return;
+  el.innerHTML = html;
+  drawn.set(el, html);
+}
 // 等浏览器把刚改的画出来再接着干活（页面藏在后台时 requestAnimationFrame 不跑，所以也设一个时间）
 const nextFrame = () => new Promise((resolve) => {
   let done = false;
@@ -129,7 +220,7 @@ const nextFrame = () => new Promise((resolve) => {
   requestAnimationFrame(() => setTimeout(go, 0));
   setTimeout(go, 60);
 });
-// 把同一帧里的多次刷新合成一次（上传进度一秒能来几十次）
+// 把同一帧里的多次刷新合成一次（上传进度一秒能来几十次）。按函数本身去重：要传同一个函数，别每次新写一个箭头函数
 const soonFns = new Set();
 let soonQueued = false;
 function soon(fn) {
@@ -146,12 +237,14 @@ function soon(fn) {
   requestAnimationFrame(run);
   setTimeout(run, 120);
 }
-// 「11月29日」；不是今年的加上年份
+// 「11月29日」（英文版「Nov 29」）；不是今年的加上年份
 function shortDate(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
+  const thisYear = d.getFullYear() === new Date().getFullYear();
+  if (LANG === 'en') return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(thisYear ? {} : { year: 'numeric' }) });
   const md = `${d.getMonth() + 1}月${d.getDate()}日`;
-  return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}年${md}`;
+  return thisYear ? md : `${d.getFullYear()}年${md}`;
 }
 // 留言改过内容（数据库只在内容变了的时候更新 updated_at）
 const isEdited = (c) => Date.parse(c.updated_at) - Date.parse(c.created_at) > 1000;
@@ -240,29 +333,29 @@ function errMsg(e) {
   // 网页是新的、数据库还没跑 upgrade-lists.sql / upgrade-friends.sql
   if (/\b(lists|board_members|votes|list_id|score|parent_id)\b.*(does not exist|schema cache)|schema cache.*\b(lists|board_members|votes)\b|public\.vote\b/i.test(m)) return LISTS_HINT;
   if (/(nickname|avatar|comments).*(does not exist|schema cache)/i.test(m)) return FRIENDS_HINT;
-  if (/comments_parent_fk/i.test(m)) return '评论已消失';
-  if (/comments_body_check/i.test(m)) return `留言最多 ${MAX_COMMENT} 个字，也不能是空白`;
-  if (/lists_board_name_key/i.test(m)) return '已经有一份叫这个名字的榜单了';
-  if (/lists_name_check/i.test(m)) return `榜单的名字最多 ${MAX_LIST} 个字，也不能是空白`;
-  if (/restaurants_list_fk/i.test(m)) return '这份榜单刚被删掉了，刷新一下再试';
-  if (/profiles_nickname_check/i.test(m)) return `昵称最多 ${MAX_NICK} 个字，也不能是空白`;
-  if (/Invalid login credentials/i.test(m)) return '用户名或密码不对';
-  if (/already registered|already exists|profiles_username_key|Database error saving new user/i.test(m)) return '这个用户名已经被注册了，换一个吧';
-  if (/Email not confirmed/i.test(m)) return '这个网站还开着「邮箱确认」，请在 Supabase 里关掉 Confirm email';
-  if (/email.*invalid|invalid.*email/i.test(m)) return '注册失败：Supabase 不接受内部邮箱格式，请看 README 的「常见问题」';
-  if (/Password should be at least/i.test(m)) return '密码至少 6 位';
-  if (/different from the old password/i.test(m)) return '新密码和现在的一样';
-  if (/easy to guess|Password should contain|weak password/i.test(m)) return '这个密码太简单了，换一个复杂点的';
-  if (/reauthentication/i.test(m)) return '为了安全，请先退出再重新登录，然后再改密码';
-  if (/Signups not allowed|signup.*disabled/i.test(m)) return '现在不开放注册';
-  if (/rate limit/i.test(m)) return '操作太频繁了，请过一会儿再试';
-  if (/exceeded the maximum allowed size|Payload too large/i.test(m)) return `图片太大了，每张最多 ${MAX_FILE_MB} MB`;
-  if (/mime type/i.test(m)) return '这种图片格式不支持，请换成 JPG 或 PNG';
-  if (/restaurants_photos_check/i.test(m)) return '图片数量超过了数据库的上限（是不是还没在 Supabase 运行 supabase/upgrade-photos-7.sql？）';
-  if (/Bucket not found/i.test(m)) return '还没有建图片存储，请按 README 运行 schema.sql';
-  if (/row-level security|permission denied/i.test(m)) return '没有权限做这个操作';
-  if (/Failed to fetch|NetworkError|Load failed|网络/i.test(m)) return '网络连接失败，请检查网络';
-  return m;
+  if (/comments_parent_fk/i.test(m)) return T`评论已消失`;
+  if (/comments_body_check/i.test(m)) return T`留言最多 ${MAX_COMMENT} 个字，也不能是空白`;
+  if (/lists_board_name_key/i.test(m)) return T`已经有一份叫这个名字的榜单了`;
+  if (/lists_name_check/i.test(m)) return T`榜单的名字最多 ${MAX_LIST} 个字，也不能是空白`;
+  if (/restaurants_list_fk/i.test(m)) return T`这份榜单刚被删掉了，刷新一下再试`;
+  if (/profiles_nickname_check/i.test(m)) return T`昵称最多 ${MAX_NICK} 个字，也不能是空白`;
+  if (/Invalid login credentials/i.test(m)) return T`用户名或密码不对`;
+  if (/already registered|already exists|profiles_username_key|Database error saving new user/i.test(m)) return T`这个用户名已经被注册了，换一个吧`;
+  if (/Email not confirmed/i.test(m)) return T`这个网站还开着「邮箱确认」，请在 Supabase 里关掉 Confirm email`;
+  if (/email.*invalid|invalid.*email/i.test(m)) return T`注册失败：Supabase 不接受内部邮箱格式，请看 README 的「常见问题」`;
+  if (/Password should be at least/i.test(m)) return T`密码至少 6 位`;
+  if (/different from the old password/i.test(m)) return T`新密码和现在的一样`;
+  if (/easy to guess|Password should contain|weak password/i.test(m)) return T`这个密码太简单了，换一个复杂点的`;
+  if (/reauthentication/i.test(m)) return T`为了安全，请先退出再重新登录，然后再改密码`;
+  if (/Signups not allowed|signup.*disabled/i.test(m)) return T`现在不开放注册`;
+  if (/rate limit/i.test(m)) return T`操作太频繁了，请过一会儿再试`;
+  if (/exceeded the maximum allowed size|Payload too large/i.test(m)) return T`图片太大了，每张最多 ${MAX_FILE_MB} MB`;
+  if (/mime type/i.test(m)) return T`这种图片格式不支持，请换成 JPG 或 PNG`;
+  if (/restaurants_photos_check/i.test(m)) return T`图片数量超过了数据库的上限（是不是还没在 Supabase 运行 supabase/upgrade-photos-7.sql？）`;
+  if (/Bucket not found/i.test(m)) return T`还没有建图片存储，请按 README 运行 schema.sql`;
+  if (/row-level security|permission denied/i.test(m)) return T`没有权限做这个操作`;
+  if (/Failed to fetch|NetworkError|\bLoad failed|网络/i.test(m)) return T`网络连接失败，请检查网络`;
+  return typeof EN?.[m] === 'string' ? EN[m] : m; // 数据库自己写的中文提示（schema.sql 里的 raise exception）也翻译
 }
 
 async function must(query) {
@@ -282,9 +375,9 @@ async function busy(btn, fn) {
 const byId = (id) => state.restaurants.find((r) => r.id === id);
 const profileOf = (id) => state.profiles.find((p) => p.id === id) || null;
 // 网页上显示的名字：有昵称用昵称，没有就用用户名（登录、链接里还是用用户名）
-const displayName = (p) => (p ? p.nickname || p.username : '某人');
+const displayName = (p) => (p ? p.nickname || p.username : T`某人`);
 const nameOf = (id) => displayName(profileOf(id));
-const usernameOf = (id) => profileOf(id)?.username || '某人';
+const usernameOf = (id) => profileOf(id)?.username || T`某人`;
 const boardOf = (id = state.boardId) => state.boards.find((b) => b.id === id) || null;
 const isClosed = (id = state.boardId) => !!boardOf(id)?.closed; // 封闭的库（世间万物）
 // 一个库里的人：普通的库是用这个库的人（绑定的两个人），封闭的库是成员
@@ -321,10 +414,10 @@ const listsOf = (boardId) => state.lists.filter((l) => l.board_id === boardId).s
 const curList = () => state.lists.find((l) => l.id === listId && l.board_id === state.boardId) || null;
 const inList = () => state.restaurants.filter((r) => r.list_id === listId);
 // 排好的：同一批（同一次「完成」）的按添加时间从左往右，新的一批放在旧的前面
-const rankedAt = (level) => inList()
+const rankedAt = (level, items = inList()) => items
   .filter((r) => r.level === level)
   .sort((a, b) => (b.ranked_at || '').localeCompare(a.ranked_at || '') || byCreated(a, b));
-const poolItems = () => inList().filter((r) => r.level == null).sort(byCreated);
+const poolItems = (items = inList()) => items.filter((r) => r.level == null).sort(byCreated);
 // 编辑模式里某一档（null = 待评区）放着的：只有这次从待评区拖出来的
 const editItems = (level) => editing.ids
   .filter((id) => editing.pending.get(id) === level)
@@ -377,28 +470,26 @@ const urlParam = (k) => (new URLSearchParams(location.search).get(k) || '').trim
 const linkUser = () => urlParam('u');
 const linkBoard = () => urlParam('b');
 const myLink = () => `${location.origin}${location.pathname}?u=${encodeURIComponent(state.me.username)}`;
-// 把网址里的 ?u= / ?b= 去掉（不刷新页面，也不留「返回」记录）
-function dropLinkParams() {
+const hasLink = () => ['u', 'b'].some((k) => new URLSearchParams(location.search).has(k));
+// 现在的网址，把 ?u= / ?b= 换成 params（不传 = 只去掉），别的参数留着
+function linkUrl(params = {}) {
   const url = new URL(location.href);
-  if (!url.searchParams.has('u') && !url.searchParams.has('b')) return;
   url.searchParams.delete('u');
   url.searchParams.delete('b');
-  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
+  return url.pathname + url.search + url.hash;
+}
+// 把网址里的 ?u= / ?b= 去掉（不刷新页面，也不留「返回」记录）
+function dropLinkParams() {
+  if (hasLink()) history.replaceState(history.state, '', linkUrl());
 }
 
 // 去看某个库：网址换成对应的 ?u= / ?b=（浏览器的「返回」能回到上一份）。看的是自己的就等于回主页
 function goToBoard(id) {
   if (state.me && id === state.me.board_id) { goMine(); return; }
-  const url = new URL(location.href);
-  url.searchParams.delete('u');
-  url.searchParams.delete('b');
-  if (isClosed(id)) url.searchParams.set('b', id);
-  else {
-    const p = membersOf(id)[0];
-    if (!p) return;
-    url.searchParams.set('u', p.username);
-  }
-  history.pushState(null, '', url.pathname + url.search + url.hash);
+  const owner = isClosed(id) ? null : membersOf(id)[0];
+  if (!isClosed(id) && !owner) return;
+  history.pushState(null, '', linkUrl(owner ? { u: owner.username } : { b: id }));
   switchBoard();
 }
 
@@ -409,12 +500,7 @@ function goBoard(username) {
 
 // 回到自己的榜单（访客：回到网站默认的那份）
 function goMine() {
-  const url = new URL(location.href);
-  if (url.searchParams.has('u') || url.searchParams.has('b')) {
-    url.searchParams.delete('u');
-    url.searchParams.delete('b');
-    history.pushState(null, '', url.pathname + url.search + url.hash);
-  }
+  if (hasLink()) history.pushState(null, '', linkUrl());
   switchBoard();
 }
 
@@ -436,23 +522,25 @@ function configProblem() {
   const url = cfg.supabaseUrl || '';
   const key = cfg.supabaseAnonKey || '';
   if (!url || !key || url.includes('YOUR_') || key.includes('YOUR_')) return null; // 走「还没配置」提示
-  if (key.startsWith('sb_secret_')) return 'config.js 里填的是 secret key，这个绝对不能放进网页！请换成 publishable key，并去 Supabase 重新生成 secret key。';
+  if (key.startsWith('sb_secret_')) return T`config.js 里填的是 secret key，这个绝对不能放进网页！请换成 publishable key，并去 Supabase 重新生成 secret key。`;
   try {
     const payload = JSON.parse(atob(key.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
-    if (payload.role === 'service_role') return 'config.js 里填的是 service_role key，这个绝对不能放进网页！请换成 anon public key。';
+    if (payload.role === 'service_role') return T`config.js 里填的是 service_role key，这个绝对不能放进网页！请换成 anon public key。`;
   } catch { /* 不是 JWT 格式（例如 publishable key），没问题 */ }
   return '';
 }
 
 function init() {
+  translatePage();
   bindEvents();
   const problem = configProblem();
   if (problem === null) return showSetup();
   if (problem) return showSetup(problem);
-  if (!window.supabase?.createClient) return showSetup('加载 Supabase 失败，请检查网络后刷新页面。');
+  if (!window.supabase?.createClient) return showSetup(T`加载 Supabase 失败，请检查网络后刷新页面。`);
   sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
   $('#appView').hidden = false;
   renderAll();
+  if (!CHOSEN_LANG) askLang(); // 选的时候，榜单在后面照常加载
   // 回调里不要直接 await supabase 调用（官方建议），所以用 setTimeout 放到下一轮
   sb.auth.onAuthStateChange((_event, session) => setTimeout(() => onSession(session), 0));
 }
@@ -463,10 +551,12 @@ function showSetup(msg) {
   $('#appView').hidden = true;
 }
 
+let sessionSeen = false;
 async function onSession(session) {
   const user = session?.user || null;
-  // 登录状态没变（比如只是 token 刷新）就不用重新加载
-  if (state.loaded && (state.user?.id ?? null) === (user?.id ?? null)) return;
+  // 登录状态没变（比如只是 token 刷新，或者第一次加载还没完又通知了一遍）就不用重新加载
+  if (sessionSeen && (state.user?.id ?? null) === (user?.id ?? null)) return;
+  sessionSeen = true;
   if (editing) exitEdit();
   if (user && afterLogin) { afterLogin = false; dropLinkParams(); }
   state.user = user; // null = 访客，只能看
@@ -494,10 +584,10 @@ async function loadAll() {
     if (wantBoard) {
       // 封闭榜单：不是成员的话数据库根本不会返回它，所以这里找不到
       const b = boards.find((x) => x.id === wantBoard && x.closed);
-      if (b) boardId = b.id; else missing = '没有找到这份榜单（也可能是没有权限看）';
+      if (b) boardId = b.id; else missing = T`没有找到这份榜单（也可能是没有权限看）`;
     } else if (wantUser) {
       const p = profiles.find((x) => x.username === wantUser);
-      if (p) boardId = p.board_id; else missing = `没有找到用户「${wantUser.slice(0, 20)}」`;
+      if (p) boardId = p.board_id; else missing = T`没有找到用户「${wantUser.slice(0, 20)}」`;
     }
     if (!boardId) boardId = me ? me.board_id : await homeBoard(profiles);
     // 第二轮：这个库的标签和留言；在看别人的库时顺便拿一份自己的（账户里的统计、设置、导出备份要用）；自己投过的票
@@ -511,7 +601,7 @@ async function loadAll() {
       ])
       : [[], { data: [], error: null }, null, null];
     if (seq !== loadSeq) return;
-    if (state.user && !me) toast('没找到你的用户资料，请确认已经运行了最新的 schema.sql', true);
+    if (state.user && !me) toast(T`没找到你的用户资料，请确认已经运行了最新的 schema.sql`, true);
     if (missing) { dropLinkParams(); toast(missing, true); }
     if (talk.error) console.warn('留言加载失败', talk.error);
     if (votes?.error) console.warn('投票加载失败', votes.error);
@@ -593,7 +683,11 @@ function renderAll() {
     if (byId(detailId)) renderDetail(); else closeSheet($('#detailDialog'));
   }
   if ($('#accountDialog').open) state.me ? renderAccount() : closeSheet($('#accountDialog'));
-  if ($('#settingsDialog').open) state.me ? renderSettings() : closeSheet($('#settingsDialog'));
+  if ($('#settingsDialog').open) {
+    if (!state.me && settingsData) closeSheet($('#settingsDialog')); // 打开时是登录着的，现在退出了
+    else renderSettings();
+    if (state.me && !settingsData) loadMyComments(); // 打开时还没登录（或者还没加载完），现在登录了
+  }
   if ($('#passwordDialog').open && !state.me) closeSheet($('#passwordDialog'));
   if ($('#listDialog').open && !isOwn()) closeSheet($('#listDialog'));
   if ($('#profileDialog').open) renderProfile();
@@ -603,25 +697,25 @@ function renderChrome() {
   const closed = isClosed();
   const list = curList();
   // 左上角：「锐评」+ 现在看的榜单（点一下换榜单）；封闭榜单只有一份，显示它的名字，不用下拉
-  $('#listName').textContent = closed ? boardOf().name : list ? list.name : state.loaded && state.boardId ? '还没有榜单' : '';
+  $('#listName').textContent = closed ? boardOf().name : list ? list.name : state.loaded && state.boardId ? T`还没有榜单` : '';
   $('#listBtn').classList.toggle('fixed', closed);
   $('#listBtn').setAttribute('aria-disabled', String(closed));
   if (!$('#listMenu').hidden) closed ? closeListMenu() : renderListMenu();
   $$('#styleSeg [data-style]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.style === ratingStyle)));
   const me = state.me;
-  $('#authBtn').innerHTML = me
+  setHtml($('#authBtn'), me
     ? `${avatarHtml(me, 'ava-xs')}<span class="auth-name">${esc(displayName(me))}</span>`
-    : esc(ALLOW_SIGNUP ? '登录 / 注册' : '登录');
+    : esc(ALLOW_SIGNUP ? T`登录 / 注册` : T`登录`));
   $('#editBtn').hidden = !canEdit();
   // 看的不是自己的库（访客、别人的链接、好友下拉框、世间万物）：顶上写「谁的榜单」；自己的不写
   const other = !!state.boardId && !isOwn();
   $('#ownerBar').hidden = !other;
   if (other) {
     // 头像点一下，看这个人（在这份榜单里）的统计
-    $('#ownerAvatars').innerHTML = membersOf().map((p) => `<button type="button" class="owner-ava" data-profile="${esc(p.id)}"`
-      + ` aria-label="看 ${esc(displayName(p))} 的统计" title="${esc(displayName(p))}">${avatarHtml(p)}</button>`).join('');
+    setHtml($('#ownerAvatars'), membersOf().map((p) => `<button type="button" class="owner-ava" data-profile="${esc(p.id)}"`
+      + ` aria-label="${T`看 ${esc(displayName(p))} 的统计`}" title="${esc(displayName(p))}">${avatarHtml(p)}</button>`).join(''));
     $('#ownerName').textContent = owners();
-    $('#ownerSuffix').textContent = closed ? '' : ' 的榜单';
+    $('#ownerSuffix').textContent = closed ? '' : T` 的榜单`;
     $('#ownerLock').hidden = !closed;
     $('#backMine').hidden = !me;
   }
@@ -636,9 +730,9 @@ function renderListMenu() {
   const items = lists.map((l) => `<button type="button" role="menuitemradio" aria-checked="${l.id === listId}" data-list="${esc(l.id)}">`
     + `<span class="mi-name">${esc(l.name)}</span></button>`).join('');
   const add = isOwn()
-    ? `${lists.length ? '<div class="menu-sep" role="separator"></div>' : ''}<button type="button" role="menuitem" class="menu-add" data-act="list-add"><span>＋ 添加榜单</span></button>`
+    ? `${lists.length ? '<div class="menu-sep" role="separator"></div>' : ''}<button type="button" role="menuitem" class="menu-add" data-act="list-add"><span>${T`＋ 添加榜单`}</span></button>`
     : '';
-  $('#listMenu').innerHTML = items + add || '<p class="menu-empty">还没有榜单</p>';
+  $('#listMenu').innerHTML = items + add || `<p class="menu-empty">${T`还没有榜单`}</p>`;
 }
 
 function toggleListMenu(e) {
@@ -674,7 +768,7 @@ function renderFriendsMenu() {
   const order = (b) => (b.id === mine ? 0 : b.closed ? 1 : 2); // 自己的放最上面，然后是封闭榜单
   const boards = allBoards().sort((a, b) => order(a) - order(b));
   $('#friendsMenu').innerHTML = boards.map((b) => {
-    const label = b.id === mine ? '我的榜单' : b.closed ? boardOf(b.id).name : b.members.map(displayName).join(' & ');
+    const label = b.id === mine ? T`我的榜单` : b.closed ? boardOf(b.id).name : b.members.map(displayName).join(' & ');
     const avas = b.members.slice(0, 4).map((p) => avatarHtml(p, 'ava-xs')).join('');
     return `<button type="button" role="menuitemradio" aria-checked="${b.id === state.boardId}" data-go-board="${esc(b.id)}">`
       + `<span class="fm-who"><span class="fm-avas">${avas}</span>`
@@ -716,34 +810,29 @@ function matches(r, q) {
 // 搜索词（编辑模式里不搜索）
 const searchQuery = () => (editing ? '' : $('#search').value.trim().toLowerCase());
 
-function renderBoard() {
+// force = 就算内容没变也重新画（拖完标签以后，把拖的时候动过的元素还原）
+function renderBoard(force = false) {
   const board = $('#board');
   const pool = $('#pool');
-  if (!state.loaded) {
-    board.innerHTML = '<p class="empty-note board-note">加载中…</p>';
-    pool.innerHTML = '';
+  // 没有榜单可画：只写一句话
+  const note = (text) => {
+    setHtml(board, `<p class="empty-note board-note">${esc(text)}</p>`);
+    setHtml(pool, '');
     $('#stats').textContent = '';
-    return;
-  }
-  if (state.loadError) {
-    board.innerHTML = `<p class="empty-note board-note">加载失败：${esc(state.loadError)}</p>`;
-    pool.innerHTML = '';
-    $('#stats').textContent = '';
-    return;
-  }
+  };
+  if (!state.loaded) return note(T`加载中…`);
+  if (state.loadError) return note(T`加载失败：${state.loadError}`);
   const list = curList();
   pool.hidden = !list;
   if (!list) {
-    board.innerHTML = `<p class="empty-note board-note">${isOwn() ? '还没有榜单：点左上角的「锐评」，添加一份' : '这里还没有榜单'}</p>`;
-    pool.innerHTML = '';
-    $('#stats').textContent = '';
     $('#searchInfo').textContent = '';
-    return;
+    return note(isOwn() ? T`还没有榜单：点左上角的「锐评」，添加一份` : T`这里还没有榜单`);
   }
   const isEdit = !!editing;
   const q = searchQuery();
+  const all = inList();
   // 搜索时只留下相关的（高亮，顺序不变），不相关的先藏起来
-  const shown = (items) => (q ? items.filter((r) => matches(r, q)) : items);
+  const shown = q ? all.filter((r) => matches(r, q)) : all;
   const tierStyle = ratingStyle === 'tier';
   const top = (level) => (level === 10 ? ' top' : '');
 
@@ -761,29 +850,28 @@ function renderBoard() {
   // 右边始终是 10 行，每行用自己等级的颜色（拖动时的高亮）。
   // 夯拉样式里夹在中间的 9、7、5、3 行，颜色正好在上下两个名字的颜色之间
   const rows = LEVELS_BEST_FIRST.map((level) => {
-    const items = isEdit ? editItems(level) : shown(rankedAt(level));
+    const items = isEdit ? editItems(level) : rankedAt(level, shown);
     return `<div class="tier lv-${level}${items.length ? ' has' : ' empty'}${top(level)}" style="grid-row:${halfOf(level)} / span 2"${isEdit ? ` data-drop="${level}"` : ''}>`
       + `<div class="track">${items.map((r) => chip(r, !!q)).join('')}</div></div>`;
   });
   board.classList.toggle('tier-style', tierStyle);
-  board.innerHTML = labels.join('') + rows.join('');
+  setHtml(board, labels.join('') + rows.join(''), force);
 
-  const waiting = isEdit ? editItems(null) : shown(poolItems());
+  const waiting = isEdit ? editItems(null) : poolItems(shown);
   let emptyNote;
-  if (isEdit) emptyNote = editing.ids.length ? '都排好了，点左上角「完成」保存' : '待评区是空的，先添加一个吧';
-  else if (q) emptyNote = '待评区里没有找到';
-  else emptyNote = canEdit() ? '新添加的会先放在这里，点「编辑」把它们排进上面的档' : '这里是还没排的';
-  pool.innerHTML = `<div class="pool-head"><span>待评 · ${waiting.length}</span>`
-    + `<span>${isEdit ? '按住拖到上面' : '按添加时间'}</span></div>`
-    + `<div class="track">${waiting.length ? waiting.map((r) => chip(r, !!q)).join('') : `<span class="empty-note">${emptyNote}</span>`}</div>`;
+  if (isEdit) emptyNote = editing.ids.length ? T`都排好了，点左上角「完成」保存` : T`待评区是空的，先添加一个吧`;
+  else if (q) emptyNote = T`待评区里没有找到`;
+  else emptyNote = canEdit() ? T`新添加的会先放在这里，点「编辑」把它们排进上面的档` : T`这里是还没排的`;
+  setHtml(pool, `<div class="pool-head"><span>${T`待评 · ${waiting.length}`}</span>`
+    + `<span>${isEdit ? T`按住拖到上面` : T`按添加时间`}</span></div>`
+    + `<div class="track">${waiting.length ? waiting.map((r) => chip(r, !!q)).join('') : `<span class="empty-note">${emptyNote}</span>`}</div>`, force);
   if (isEdit) pool.dataset.drop = 'pool'; else delete pool.dataset.drop;
   pool.classList.remove('drop-hover');
 
-  const hits = q ? inList().filter((r) => matches(r, q)).length : 0;
-  $('#searchInfo').textContent = q ? (hits ? `找到 ${hits} 个` : '没找到') : '';
-  const ranked = inList().filter((r) => r.level != null).length;
-  const where = isClosed() ? boardOf().name : `${owners() ? `${owners()} 的排行 · ` : ''}${list.name}`;
-  $('#stats').textContent = `${where} · 已排 ${ranked} 个 · 待评 ${poolItems().length} 个`;
+  $('#searchInfo').textContent = q ? (shown.length ? T`找到 ${shown.length} 个` : T`没找到`) : '';
+  const waitingAll = all.filter((r) => r.level == null).length;
+  const where = isClosed() ? boardOf().name : `${owners() ? T`${owners()} 的排行 · ` : ''}${list.name}`;
+  $('#stats').textContent = T`${where} · 已排 ${all.length - waitingAll} 个 · 待评 ${waitingAll} 个`;
 }
 
 function onSearchInput() {
@@ -845,20 +933,20 @@ function renderDetail() {
   const photos = r.photos || [];
   const box = r.level
     ? `<span class="lvbox lv-${r.level}${ratingStyle === 'letter' && LETTERS[r.level].length > 1 ? ' wide' : ''}" title="${esc(levelLabel(r.level, 'tier'))}">${esc(boxLabel(r.level))}</span>`
-    : '<span class="lvbox lv-none" title="还没排">待</span>';
+    : `<span class="lvbox lv-none" title="${T`还没排`}">${T`待`}</span>`;
   const n = photos.length;
   const pics = n
     ? carouselHtml(r, 'carousel', { hint: true }) + (n > 1 ? `<p class="counter" id="carouselCounter">1 / ${n}</p>` : '')
-    : '<div class="no-photo">没有图片</div>';
+    : `<div class="no-photo">${T`没有图片`}</div>`;
   const details = (r.details || []).length
     ? `<div class="d-details">${r.details.map((d) => `<p>${esc(d)}</p>`).join('')}</div>`
-    : '<p class="d-details muted small">还没有写细节</p>';
-  const meta = `由 ${esc(nameOf(r.created_by))} 添加 · ${r.level ? `由 ${esc(nameOf(r.ranked_by))} 排序（${esc(levelLabel(r.level, 'tier'))} / ${LETTERS[r.level]} / ${r.level}）` : '还没排序'}`;
+    : `<p class="d-details muted small">${T`还没有写细节`}</p>`;
+  const meta = T`由 ${esc(nameOf(r.created_by))} 添加 · ${r.level ? T`由 ${esc(nameOf(r.ranked_by))} 排序（${esc(levelLabel(r.level, 'tier'))} / ${LETTERS[r.level]} / ${r.level}）` : T`还没排序`}`;
   const actions = canEdit()
     ? `<div class="d-actions">
-        <button type="button" class="ghost small-btn" data-act="edit">编辑</button>
-        ${r.level ? '<button type="button" class="ghost small-btn" data-act="unrank">放回待评</button>' : ''}
-        <button type="button" class="danger small-btn" data-act="delete">删除</button>
+        <button type="button" class="ghost small-btn" data-act="edit">${T`编辑`}</button>
+        ${r.level ? `<button type="button" class="ghost small-btn" data-act="unrank">${T`放回待评`}</button>` : ''}
+        <button type="button" class="danger small-btn" data-act="delete">${T`删除`}</button>
       </div>`
     : '';
   $('#detailBody').innerHTML = `
@@ -866,11 +954,11 @@ function renderDetail() {
       ${box}
       <div class="d-name" id="dName">
         <h2 id="detailName">${esc(r.name)}</h2>
-        <button type="button" class="name-toggle" id="nameToggle" hidden aria-label="展开完整名称" aria-expanded="false">
+        <button type="button" class="name-toggle" id="nameToggle" hidden aria-label="${T`展开完整名称`}" aria-expanded="false">
           <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 1.5 9 6l-3.5 4.5z" fill="currentColor"/></svg>
         </button>
       </div>
-      <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+      <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>
     ${pics}
     ${details}
@@ -893,10 +981,10 @@ function votesHtml(r) {
   const can = canVote();
   const n = r.score || 0;
   const dis = can ? '' : ' disabled';
-  return `<div class="votes${can ? '' : ' readonly'}" id="votes" data-id="${esc(r.id)}"${can ? '' : ' title="自己的榜单不能投票，这是别人投的总分"'}>`
-    + `<button type="button" class="vote up" data-vote="1" aria-pressed="${mine === 1}" aria-label="赞同"${dis}>${THUMB_UP}</button>`
-    + `<span class="vote-n${n > 0 ? ' pos' : n < 0 ? ' neg' : ''}" aria-label="总分 ${n}">${n}</span>`
-    + `<button type="button" class="vote down" data-vote="-1" aria-pressed="${mine === -1}" aria-label="反对"${dis}>${THUMB_DOWN}</button>`
+  return `<div class="votes${can ? '' : ' readonly'}" id="votes" data-id="${esc(r.id)}"${can ? '' : ` title="${T`自己的榜单不能投票，这是别人投的总分`}"`}>`
+    + `<button type="button" class="vote up" data-vote="1" aria-pressed="${mine === 1}" aria-label="${T`赞同`}"${dis}>${THUMB_UP}</button>`
+    + `<span class="vote-n${n > 0 ? ' pos' : n < 0 ? ' neg' : ''}" aria-label="${T`总分 ${n}`}">${n}</span>`
+    + `<button type="button" class="vote down" data-vote="-1" aria-pressed="${mine === -1}" aria-label="${T`反对`}"${dis}>${THUMB_DOWN}</button>`
     + '</div>';
 }
 
@@ -905,7 +993,7 @@ async function castVote(btn) {
   const box = btn.closest('.votes');
   const r = box && byId(box.dataset.id);
   if (!r) return;
-  if (!state.me) return openAuth('login', '登录后才能投票');
+  if (!state.me) return openAuth('login', T`登录后才能投票`);
   if (!canVote() || voting.has(r.id)) return;
   const want = Number(btn.dataset.vote);
   const cur = state.myVotes.get(r.id) || 0;
@@ -946,10 +1034,10 @@ function carouselHtml(r, id, { cls = '', hint = false } = {}) {
   const n = (r.photos || []).length;
   const slide = '<div class="slide"><img alt="" draggable="false" decoding="async"></div>';
   const nav = n > 1
-    ? '<button type="button" class="nav prev" aria-label="上一张">‹</button><button type="button" class="nav next" aria-label="下一张">›</button>'
+    ? `<button type="button" class="nav prev" aria-label="${T`上一张`}">‹</button><button type="button" class="nav next" aria-label="${T`下一张`}">›</button>`
     : '';
   const zoom = hint ? `<span class="zoom-hint" aria-hidden="true">${ZOOM_ICON}</span>` : '';
-  return `<div class="carousel${cls ? ` ${cls}` : ''}" id="${id}" tabindex="0" role="group" aria-label="${hint ? '图片，点一下看大图' : '大图'}">`
+  return `<div class="carousel${cls ? ` ${cls}` : ''}" id="${id}" tabindex="0" role="group" aria-label="${hint ? T`图片，点一下看大图` : T`大图`}">`
     + `<div class="slides"${n > 1 ? ' style="transform:translateX(-100%)"' : ''}>${slide.repeat(n > 1 ? 3 : 1)}</div>${nav}${zoom}</div>`;
 }
 
@@ -958,7 +1046,7 @@ function openViewer(r, index) {
   const n = (r.photos || []).length;
   if (!n) return;
   $('#viewerBody').innerHTML = carouselHtml(r, 'viewerCarousel', { cls: 'viewer-carousel' })
-    + '<button type="button" class="icon-btn viewer-close" data-close aria-label="关闭大图">×</button>'
+    + `<button type="button" class="icon-btn viewer-close" data-close aria-label="${T`关闭大图`}">×</button>`
     + (n > 1 ? '<p class="viewer-counter" id="viewerCounter"></p>' : '');
   const dlg = $('#photoViewer');
   openSheet(dlg);
@@ -1009,7 +1097,7 @@ function setupCarousel(root, r, { counter = null, first = 0, onTap = null } = {}
     const img = $('img', el);
     const full = photoUrl(p.src);
     el.style.backgroundImage = cssUrl(photoUrl(p.thumb || p.src));
-    img.alt = `${r.name} 第 ${k + 1} 张图`;
+    img.alt = T`${r.name} 第 ${k + 1} 张图`;
     if (img.dataset.full !== full) {
       img.dataset.full = full;
       el.classList.remove('loaded');
@@ -1163,10 +1251,10 @@ function setupCarousel(root, r, { counter = null, first = 0, onTap = null } = {}
    选好图片马上在后台处理、上传（不用等点「完成」）：每张图上有进度圈，下面有一条总进度；
    点「完成」时还没传完就等它传完。没保存就关掉的话，刚传上去的图会删掉。 */
 function openEditor(r = null) {
-  if (!state.me) return openAuth('login', '登录后才能添加');
-  if (!canEdit()) return toast(`这是 ${owners()} 的榜单，回到自己的榜单才能添加`, true);
+  if (!state.me) return openAuth('login', T`登录后才能添加`);
+  if (!canEdit()) return toast(T`这是 ${owners()} 的榜单，回到自己的榜单才能添加`, true);
   const list = r ? state.lists.find((l) => l.id === r.list_id) : curList();
-  if (!list) return toast('还没有榜单：点左上角的「锐评」添加一份', true);
+  if (!list) return toast(T`还没有榜单：点左上角的「锐评」添加一份`, true);
   if (form && !form.saved) discardUploads(form);
   form = {
     id: r?.id || null,
@@ -1178,8 +1266,8 @@ function openEditor(r = null) {
     removed: [],
     saved: false,
   };
-  $('#editTitle').textContent = r ? '编辑' : `添加到 ${isClosed() ? boardOf().name : list.name}`;
-  $('#editSubmit').textContent = '完成';
+  $('#editTitle').textContent = r ? T`编辑` : T`添加到 ${isClosed() ? boardOf().name : list.name}`;
+  $('#editSubmit').textContent = T`完成`;
   const f = $('#editForm');
   f.reset();
   f.elements.name.value = r?.name || '';
@@ -1193,15 +1281,15 @@ function openEditor(r = null) {
 }
 
 const STATUSES = ['processing', 'queued', 'uploading', 'done', 'error'];
-const slotImgHtml = (p, i) => `<img src="${esc(p.preview)}" alt="第 ${i + 1} 张图" draggable="false">`;
-const retryHtml = (p) => `<button type="button" class="slot-retry" data-retry="${esc(p.key)}" aria-label="重新上传这张图" title="${esc(p.error || '上传失败')}">⟳</button>`;
+const slotImgHtml = (p, i) => `<img src="${esc(p.preview)}" alt="${T`第 ${i + 1} 张图`}" draggable="false">`;
+const retryHtml = (p) => `<button type="button" class="slot-retry" data-retry="${esc(p.key)}" aria-label="${T`重新上传这张图`}" title="${esc(p.error || T`上传失败`)}">⟳</button>`;
 function photoSlotHtml(p, i) {
   return `<div class="photo-slot ${p.status}${i === 0 ? ' is-cover' : ''}" data-key="${esc(p.key)}" style="--p:${p.progress || 0}">
       ${p.preview ? slotImgHtml(p, i) : ''}
-      <span class="cover-tag">封面</span>
+      <span class="cover-tag">${T`封面`}</span>
       <span class="slot-state" aria-hidden="true"><span class="slot-ring"></span></span>
       ${p.status === 'error' ? retryHtml(p) : ''}
-      <button type="button" class="icon-btn slot-rm" data-rm-photo="${esc(p.key)}" aria-label="删掉这张图">×</button>
+      <button type="button" class="icon-btn slot-rm" data-rm-photo="${esc(p.key)}" aria-label="${T`删掉这张图`}">×</button>
     </div>`;
 }
 
@@ -1209,7 +1297,7 @@ function renderPhotoSlots() {
   if (!form) return;
   if (photoDrag?.active) return; // 正在拖着排序：松手以后会重新画
   const add = form.photos.length < MAX_PHOTOS
-    ? '<button type="button" class="photo-add" id="photoAddBtn" aria-label="添加图片">+</button>'
+    ? `<button type="button" class="photo-add" id="photoAddBtn" aria-label="${T`添加图片`}">+</button>`
     : '';
   $('#photoSlots').innerHTML = form.photos.map(photoSlotHtml).join('') + add;
   renderPhotoProgress();
@@ -1239,7 +1327,7 @@ function renderPhotoProgress() {
   const box = $('#photoProgress');
   if (!form) { box.hidden = true; return; }
   const fresh = form.photos.filter((p) => p.kind === 'new');
-  const busyOnes = fresh.filter((p) => ['processing', 'queued', 'uploading'].includes(p.status));
+  const busyOnes = fresh.filter(isBusy);
   const failed = fresh.filter((p) => p.status === 'error');
   const done = fresh.filter((p) => p.status === 'done');
   clearTimeout(progressHideTimer);
@@ -1251,14 +1339,14 @@ function renderPhotoProgress() {
   let cls = '';
   if (busyOnes.some((p) => p.status === 'processing')) {
     const k = fresh.findIndex((p) => p.status === 'processing') + 1;
-    text = `正在处理第 ${k} 张图…`;
+    text = T`正在处理第 ${k} 张图…`;
   } else if (busyOnes.length) {
-    text = `正在上传 ${done.length}/${fresh.length} 张`;
+    text = T`正在上传 ${done.length}/${fresh.length} 张`;
   } else if (failed.length) {
-    text = `有 ${failed.length} 张没传上去，点图片上的 ⟳ 再试一次`;
+    text = T`有 ${failed.length} 张没传上去，点图片上的 ⟳ 再试一次`;
     cls = 'err';
   } else {
-    text = `${fresh.length} 张图都传好了`;
+    text = T`${fresh.length} 张图都传好了`;
     cls = 'ok';
   }
   box.hidden = false;
@@ -1279,11 +1367,11 @@ async function addPhotos(files) {
   const f = form;
   if (!f) return;
   const room = MAX_PHOTOS - f.photos.length;
-  if (files.length > room) toast(`最多 ${MAX_PHOTOS} 张图，多出来的没有加`);
+  if (files.length > room) toast(T`最多 ${MAX_PHOTOS} 张图，多出来的没有加`);
   const picked = [];
   for (const file of files.slice(0, Math.max(0, room))) {
-    if (!/^image\//.test(file.type || 'image/')) { toast(`「${file.name}」不是图片`, true); continue; }
-    if (file.size > MAX_FILE_MB * 1024 * 1024) { toast(`「${file.name}」太大了，每张最多 ${MAX_FILE_MB} MB`, true); continue; }
+    if (!/^image\//.test(file.type || 'image/')) { toast(T`「${file.name}」不是图片`, true); continue; }
+    if (file.size > MAX_FILE_MB * 1024 * 1024) { toast(T`「${file.name}」太大了，每张最多 ${MAX_FILE_MB} MB`, true); continue; }
     const p = { key: uid(), kind: 'new', status: 'processing', progress: 0, file };
     f.photos.push(p);
     picked.push(p);
@@ -1302,7 +1390,7 @@ async function addPhotos(files) {
     } catch (e) {
       console.error(e);
       if (form === f && f.photos.includes(p)) f.photos.splice(f.photos.indexOf(p), 1);
-      toast(e?.message === 'decode' ? '这张图片浏览器打不开（可能是 HEIC 格式），请换成 JPG 或 PNG' : `「${p.file?.name || '图片'}」处理失败，请换一张`, true);
+      toast(e?.message === 'decode' ? T`这张图片浏览器打不开（可能是 HEIC 格式），请换成 JPG 或 PNG` : T`「${p.file?.name || T`图片`}」处理失败，请换一张`, true);
       if (form === f) renderPhotoSlots();
       continue;
     }
@@ -1518,7 +1606,7 @@ async function putFile(bucket, path, blob, onProgress, signal) {
 async function xhrPut(bucket, path, blob, onProgress, signal) {
   const { data } = await sb.auth.getSession(); // 过期了会自动换新的
   const token = data?.session?.access_token;
-  if (!token) throw new Error('没有登录信息');
+  if (!token) throw new Error(T`没有登录信息`);
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `${String(cfg.supabaseUrl).replace(/\/+$/, '')}/storage/v1/object/${bucket}/${path}`);
@@ -1528,7 +1616,7 @@ async function xhrPut(bucket, path, blob, onProgress, signal) {
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && e.total) onProgress(Math.min(1, e.loaded / e.total)); };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) { onProgress(1); resolve(); return; }
-      let msg = `上传失败（${xhr.status}）`;
+      let msg = T`上传失败（${xhr.status}）`;
       try { const j = JSON.parse(xhr.responseText); msg = j.message || j.error || msg; } catch { /* 不是 JSON */ }
       const err = new Error(msg);
       err.status = xhr.status;
@@ -1539,7 +1627,7 @@ async function xhrPut(bucket, path, blob, onProgress, signal) {
     xhr.onabort = () => reject(aborted());
     // 网络卡住不动：3 分钟后算失败（图上出现 ⟳，可以再试），不会一直卡在「等图片传完」
     xhr.timeout = 180000;
-    xhr.ontimeout = () => { const e = new Error('上传太久没有反应，请检查网络后点 ⟳ 再试'); e.status = 408; reject(e); };
+    xhr.ontimeout = () => { const e = new Error(T`上传太久没有反应，请检查网络后点 ⟳ 再试`); e.status = 408; reject(e); };
     if (signal) {
       if (signal.aborted) { reject(aborted()); return; }
       signal.addEventListener('abort', () => xhr.abort(), { once: true });
@@ -1574,7 +1662,8 @@ async function startUpload(f, p) {
   const total = p.photoBlob.size + p.thumbBlob.size || 1;
   let a = 0;
   let b = 0;
-  const show = () => { p.progress = (a + b) / total; soon(() => { updateSlot(p); renderPhotoProgress(); }); };
+  const paint = () => { updateSlot(p); renderPhotoProgress(); };
+  const show = () => { p.progress = (a + b) / total; soon(paint); };
   updateSlot(p);
   renderPhotoProgress();
   try {
@@ -1607,15 +1696,16 @@ function removeFiles(paths) {
   if (list.length) sb.storage.from(BUCKET).remove(list).catch(() => {});
 }
 
-// 编辑框没保存就关了：正在传的停下，已经传上去的删掉
+// 不要这张新加的图了：正在传的停下，已经传上去的删掉
+function discardPhoto(p) {
+  p.ctrl?.abort();
+  if (p.status === 'done') removeFiles([p.src, p.thumb]);
+  p.status = 'removed';
+  if (p.preview) URL.revokeObjectURL(p.preview);
+}
+// 编辑框没保存就关了
 function discardUploads(f) {
-  f.photos.forEach((p) => {
-    if (p.kind !== 'new') return;
-    p.ctrl?.abort();
-    if (p.status === 'done') removeFiles([p.src, p.thumb]);
-    p.status = 'removed';
-    if (p.preview) URL.revokeObjectURL(p.preview);
-  });
+  f.photos.filter((p) => p.kind === 'new').forEach(discardPhoto);
 }
 
 function removePhoto(key) {
@@ -1623,12 +1713,7 @@ function removePhoto(key) {
   if (i < 0) return;
   const [p] = form.photos.splice(i, 1);
   if (p.kind === 'old') form.removed.push({ src: p.src, thumb: p.thumb }); // 保存以后才删文件
-  else {
-    p.ctrl?.abort();
-    if (p.status === 'done') removeFiles([p.src, p.thumb]);
-    p.status = 'removed';
-    if (p.preview) URL.revokeObjectURL(p.preview);
-  }
+  else discardPhoto(p);
   renderPhotoSlots();
   pumpUploads(form);
 }
@@ -1770,8 +1855,8 @@ function endPhotoDrag(commit) {
 function addDetailField(text = '', focus = true) {
   const wrap = document.createElement('div');
   wrap.className = 'detail-field';
-  wrap.innerHTML = `<textarea rows="3" maxlength="${MAX_DETAIL}" placeholder="写点什么：推荐、环境、那天发生的小事…"></textarea>`
-    + '<button type="button" class="icon-btn" data-rm-detail aria-label="删掉这条细节">×</button>'
+  wrap.innerHTML = `<textarea rows="3" maxlength="${MAX_DETAIL}" placeholder="${T`写点什么：推荐、环境、那天发生的小事…`}"></textarea>`
+    + `<button type="button" class="icon-btn" data-rm-detail aria-label="${T`删掉这条细节`}">×</button>`
     + `<span class="count">0/${MAX_DETAIL}</span>`;
   const ta = $('textarea', wrap);
   ta.value = text;
@@ -1792,7 +1877,7 @@ async function submitEditor(e) {
   const el = $('#editForm');
   const name = el.elements.name.value.trim();
   if (!name) {
-    toast('先写个名称', true);
+    toast(T`先写个名称`, true);
     el.elements.name.focus();
     return;
   }
@@ -1803,26 +1888,26 @@ async function submitEditor(e) {
       // 图片还没传完：等一等（按钮上写着传到第几张）
       while (!uploadsIdle(f)) {
         const fresh = f.photos.filter((p) => p.kind === 'new');
-        btn.textContent = `等图片传完…（${fresh.filter((p) => p.status === 'done').length}/${fresh.length}）`;
+        btn.textContent = T`等图片传完…（${fresh.filter((p) => p.status === 'done').length}/${fresh.length}）`;
         await sleep(150);
         if (form !== f) return;
       }
       const failed = f.photos.filter((p) => p.status === 'error').length;
       if (failed) {
-        toast(`有 ${failed} 张图没传上去：点图片上的 ⟳ 再试，或者删掉它`, true);
+        toast(T`有 ${failed} 张图没传上去：点图片上的 ⟳ 再试，或者删掉它`, true);
         return;
       }
-      btn.textContent = '保存中…';
+      btn.textContent = T`保存中…`;
       const photos = f.photos.map((p) => ({ src: p.src, thumb: p.thumb }));
       const rows = f.id
         ? await must(sb.from('restaurants').update({ name, details, photos }).eq('id', f.id).select())
         : await must(sb.from('restaurants').insert({ board_id: f.boardId, list_id: f.listId, name, details, photos }).select());
       const row = rows?.[0];
-      if (!row) throw new Error('这个已经被删掉了');
+      if (!row) throw new Error(T`这个已经被删掉了`);
       f.saved = true;
       putRow(row);
       closeSheet($('#editDialog'));
-      toast(f.id ? '已保存' : `「${name}」放进待评区了`);
+      toast(f.id ? T`已保存` : T`「${name}」放进待评区了`);
       renderAll();
       if (f.removed.length) removePhotoFiles(f.removed);
       if (!f.id) {
@@ -1830,7 +1915,7 @@ async function submitEditor(e) {
         animateIn([$(`#pool .chip[data-id="${CSS.escape(row.id)}"]`)], { y: 0, scale: 0.6, duration: 460 });
       }
     } finally {
-      btn.textContent = '完成';
+      btn.textContent = T`完成`;
     }
   });
 }
@@ -1865,14 +1950,14 @@ async function finishEdit() {
   await busy($('#doneBtn'), async () => {
     const n = await must(sb.rpc('save_ranking', { items }));
     exitEdit();
-    toast(n < items.length ? `保存了 ${n} 个（有 ${items.length - n} 个刚被删掉了）` : `排好了 ${n} 个`);
+    toast(n < items.length ? T`保存了 ${n} 个（有 ${items.length - n} 个刚被删掉了）` : T`排好了 ${n} 个`);
     await refreshRestaurants();
     animateBoard();
   });
 }
 
 function cancelEdit() {
-  if (placedCount() && !confirm('刚才排的都不保存了？')) return;
+  if (placedCount() && !confirm(T`刚才排的都不保存了？`)) return;
   exitEdit();
   animateBoard();
 }
@@ -2016,7 +2101,7 @@ function endDrag(commit) {
     d.ghost.remove();
     d.target?.classList.remove('drop-hover');
     d.el.classList.remove('lifted');
-    renderBoard();
+    renderBoard(true); // 虚线空位、藏起来的提示都还原
     // 放进新的一档：落地时轻轻弹一下
     const placed = t && $(`main .chip[data-id="${CSS.escape(d.id)}"]`);
     if (placed && !reduceMotion() && placed.animate) {
@@ -2040,8 +2125,8 @@ function setAuthMode(mode) {
   const f = $('#authForm');
   $$('#authDialog .tabs button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
   $$('#authForm .signup-only').forEach((el) => { el.hidden = mode !== 'signup'; });
-  $('#authTitle').textContent = mode === 'signup' ? '注册' : '登录';
-  $('#authSubmit').textContent = mode === 'signup' ? '注册' : '登录';
+  $('#authTitle').textContent = mode === 'signup' ? T`注册` : T`登录`;
+  $('#authSubmit').textContent = mode === 'signup' ? T`注册` : T`登录`;
   f.elements.password.autocomplete = mode === 'signup' ? 'new-password' : 'current-password';
   f.elements.password2.value = '';
   $('#authMsg').textContent = '';
@@ -2064,14 +2149,14 @@ function checkUsername() {
   if (authMode !== 'signup') return;
   const u = $('#authForm').elements.username.value.trim().toLowerCase();
   if (!u) return setFieldMsg('username', '');
-  if (!USERNAME_RE.test(u)) return setFieldMsg('username', '只能用英文字母和数字，3–20 位', 'err');
-  setFieldMsg('username', '检查中…');
+  if (!USERNAME_RE.test(u)) return setFieldMsg('username', T`只能用英文字母和数字，3–20 位`, 'err');
+  setFieldMsg('username', T`检查中…`);
   const seq = ++nameSeq;
   nameTimer = setTimeout(async () => {
     try {
       const taken = await usernameTaken(u);
       if (seq !== nameSeq) return;
-      setFieldMsg('username', taken ? '这个用户名已经有人用了，换一个吧' : '可以用', taken ? 'err' : 'ok');
+      setFieldMsg('username', taken ? T`这个用户名已经有人用了，换一个吧` : T`可以用`, taken ? 'err' : 'ok');
     } catch {
       if (seq === nameSeq) setFieldMsg('username', '');
     }
@@ -2087,7 +2172,7 @@ function checkPasswordMatch() {
   const f = $('#authForm');
   if (authMode !== 'signup' || !f.elements.password2.value) return setFieldMsg('password2', '');
   const same = f.elements.password.value === f.elements.password2.value;
-  setFieldMsg('password2', same ? '两次输入一致' : '两次输入的密码不一样', same ? 'ok' : 'err');
+  setFieldMsg('password2', same ? T`两次输入一致` : T`两次输入的密码不一样`, same ? 'ok' : 'err');
 }
 
 async function submitAuth(e) {
@@ -2098,21 +2183,21 @@ async function submitAuth(e) {
   const msg = $('#authMsg');
   msg.textContent = '';
   msg.classList.add('err');
-  if (!USERNAME_RE.test(username)) { msg.textContent = '用户名只能用英文字母和数字，3–20 位'; return; }
-  if (password.length < 6) { msg.textContent = '密码至少 6 位'; return; }
-  if (authMode === 'signup' && password !== f.elements.password2.value) { msg.textContent = '两次输入的密码不一样'; return; }
+  if (!USERNAME_RE.test(username)) { msg.textContent = T`用户名只能用英文字母和数字，3–20 位`; return; }
+  if (password.length < 6) { msg.textContent = T`密码至少 6 位`; return; }
+  if (authMode === 'signup' && password !== f.elements.password2.value) { msg.textContent = T`两次输入的密码不一样`; return; }
   await busy($('#authSubmit'), async () => {
     try {
       if (authMode === 'signup') {
-        if (await usernameTaken(username)) { msg.textContent = '这个用户名已经有人用了，换一个吧'; return; }
+        if (await usernameTaken(username)) { msg.textContent = T`这个用户名已经有人用了，换一个吧`; return; }
         afterLogin = true;
         const data = await must(sb.auth.signUp({ email: emailOf(username), password, options: { data: { username } } }));
-        if (!data.session) { afterLogin = false; msg.textContent = '注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email'; return; }
-        toast(`注册成功，欢迎 ${username}`);
+        if (!data.session) { afterLogin = false; msg.textContent = T`注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email`; return; }
+        toast(T`注册成功，欢迎 ${username}`);
       } else {
         afterLogin = true;
         await must(sb.auth.signInWithPassword({ email: emailOf(username), password }));
-        toast(`欢迎回来，${username}`);
+        toast(T`欢迎回来，${username}`);
       }
       f.reset();
       closeSheet($('#authDialog'));
@@ -2135,7 +2220,7 @@ function openAccount() {
 const CAMERA_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 5.5h2.2l1.1-1.7h4.4l1.1 1.7h2.2v7h-11z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8.9" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
 // 某个人的统计：在一个库（rows）里，TA 添加了几个（多份榜单的话分开写）、排了几个
-function statsHtml(rows, p, { lists = [], rankedLabel = 'TA 排过的', totalLabel = '一共添加过的' } = {}) {
+function statsHtml(rows, p, { lists = [], rankedLabel = T`TA 排过的`, totalLabel = T`一共添加过的` } = {}) {
   const added = rows.filter((r) => r.created_by === p.id);
   const perList = lists.length > 1
     ? lists.map((l) => `<span>${esc(l.name)}</span><b>${added.filter((r) => r.list_id === l.id).length}</b>`).join('')
@@ -2155,34 +2240,34 @@ function renderAccount() {
   const nameRow = renaming
     ? `<form class="rename" id="renameForm" novalidate>
         <input name="nick" maxlength="${MAX_NICK}" value="${esc(typed ?? me.nickname ?? '')}" placeholder="${esc(me.username)}"
-          aria-label="昵称" autocomplete="off" enterkeyhint="done">
-        <button type="submit" class="primary small-btn" id="renameSubmit">保存</button>
-        <button type="button" class="ghost small-btn" data-act="rename-cancel">取消</button>
+          aria-label="${T`昵称`}" autocomplete="off" enterkeyhint="done">
+        <button type="submit" class="primary small-btn" id="renameSubmit">${T`保存`}</button>
+        <button type="button" class="ghost small-btn" data-act="rename-cancel">${T`取消`}</button>
       </form>`
     : `<div class="acct-name"><h2 id="accountName">${esc(displayName(me))}</h2>
-        <button type="button" class="link small" data-act="rename">改名</button></div>`;
+        <button type="button" class="link small" data-act="rename">${T`改名`}</button></div>`;
   $('#accountBody').innerHTML = `
     <div class="sheet-head">
       <div class="acct-head">
-        <button type="button" class="avatar-btn" data-act="avatar" aria-label="换头像" title="换头像">
+        <button type="button" class="avatar-btn" data-act="avatar" aria-label="${T`换头像`}" title="${T`换头像`}">
           ${avatarHtml(me, 'ava-lg')}<span class="avatar-cam" aria-hidden="true">${CAMERA_ICON}</span>
         </button>
         <div class="acct-names">
           ${nameRow}
-          <p class="muted small">用户名 ${esc(me.username)}</p>
+          <p class="muted small">${T`用户名 ${esc(me.username)}`}</p>
         </div>
       </div>
-      <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+      <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>
-    ${statsHtml(state.myRestaurants, me, { lists: listsOf(me.board_id), rankedLabel: '我排过的' })}
+    ${statsHtml(state.myRestaurants, me, { lists: listsOf(me.board_id), rankedLabel: T`我排过的` })}
     <div class="acct-link">
       <div class="acct-link-main">
-        <p class="muted small">我的链接（到此一游Oo）：</p>
+        <p class="muted small">${T`我的链接（到此一游Oo）：`}</p>
         <p class="url" id="myLink">${esc(myLink())}</p>
       </div>
-      <button type="button" class="ghost small-btn" data-act="copylink">复制</button>
+      <button type="button" class="ghost small-btn" data-act="copylink">${T`复制`}</button>
     </div>
-    <p class="acct-foot">${others.length ? `和 ${esc(others.map(displayName).join('、'))} 共用一个榜单` : '没有和其他人绑定'}</p>`;
+    <p class="acct-foot">${others.length ? T`和 ${esc(others.map(displayName).join(T`、`))} 共用一个榜单` : T`没有和其他人绑定`}</p>`;
 }
 
 /* ---------- 别人的统计：点「xxx 的榜单」（或世间万物）旁边的头像，看 TA 在这份榜单里的统计 ---------- */
@@ -2201,22 +2286,22 @@ function renderProfile() {
   const closed = isClosed();
   const partnersOf = state.profiles.filter((x) => x.board_id === p.board_id && x.id !== p.id);
   const foot = closed
-    ? `${esc(boardOf().name)}的成员：${esc(membersOf().map(displayName).join('、'))}`
-    : partnersOf.length ? `和 ${esc(partnersOf.map(displayName).join('、'))} 共用这份榜单` : '没有和其他人绑定';
+    ? T`${esc(boardOf().name)}的成员：${esc(membersOf().map(displayName).join(T`、`))}`
+    : partnersOf.length ? T`和 ${esc(partnersOf.map(displayName).join(T`、`))} 共用这份榜单` : T`没有和其他人绑定`;
   $('#profileBody').innerHTML = `
     <div class="sheet-head">
       <div class="acct-head">
         ${avatarHtml(p, 'ava-lg')}
         <div class="acct-names">
           <div class="acct-name"><h2 id="profileName">${esc(displayName(p))}</h2></div>
-          <p class="muted small">用户名 ${esc(p.username)}</p>
+          <p class="muted small">${T`用户名 ${esc(p.username)}`}</p>
         </div>
       </div>
-      <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+      <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>
     ${statsHtml(state.restaurants, p, {
     lists: listsOf(state.boardId),
-    totalLabel: closed ? `在${boardOf().name}里添加过的` : '一共添加过的',
+    totalLabel: closed ? T`在${boardOf().name}里添加过的` : T`一共添加过的`,
   })}
     <p class="acct-foot">${foot}</p>`;
 }
@@ -2242,7 +2327,7 @@ async function saveNickname(e) {
   await busy($('#renameSubmit'), async () => {
     await must(sb.from('profiles').update({ nickname: nick || null }).eq('id', state.me.id));
     renaming = false;
-    toast(nick ? '昵称改好了' : '昵称清空了，会显示用户名');
+    toast(nick ? T`昵称改好了` : T`昵称清空了，会显示用户名`);
     await loadAll();
   });
 }
@@ -2273,14 +2358,14 @@ async function squareJpeg(file, size, quality) {
 async function changeAvatar(file) {
   const me = state.me;
   if (!me || !file) return;
-  if (!/^image\//.test(file.type || 'image/')) { toast('这不是图片', true); return; }
+  if (!/^image\//.test(file.type || 'image/')) { toast(T`这不是图片`, true); return; }
   const btn = $('#accountBody [data-act="avatar"]') || $('#authBtn');
   await busy(btn, async () => {
     let blob;
     try {
       blob = await squareJpeg(file, AVATAR_PX, 0.88);
     } catch {
-      throw new Error('这张图片浏览器打不开（可能是 HEIC 格式），请换成 JPG 或 PNG');
+      throw new Error(T`这张图片浏览器打不开（可能是 HEIC 格式），请换成 JPG 或 PNG`);
     }
     const path = `${me.id}/${uid()}.jpg`;
     const bucket = sb.storage.from(AVATAR_BUCKET);
@@ -2293,7 +2378,7 @@ async function changeAvatar(file) {
       throw e;
     }
     if (me.avatar) bucket.remove([me.avatar]); // 旧头像不要了
-    toast('头像换好了');
+    toast(T`头像换好了`);
     await loadAll();
   });
 }
@@ -2303,7 +2388,7 @@ async function copyLink() {
   if (!state.me) return;
   try {
     await navigator.clipboard.writeText(myLink());
-    return toast('链接复制好了，发给朋友吧');
+    return toast(T`链接复制好了，发给朋友吧`);
   } catch { /* 换个办法 */ }
   const range = document.createRange();
   range.selectNodeContents($('#myLink'));
@@ -2312,7 +2397,7 @@ async function copyLink() {
   sel.addRange(range);
   let copied = false;
   try { copied = document.execCommand('copy'); } catch { /* 不支持 */ }
-  toast(copied ? '链接复制好了，发给朋友吧' : '没能自动复制，链接已经选中，长按复制一下', !copied);
+  toast(copied ? T`链接复制好了，发给朋友吧` : T`没能自动复制，链接已经选中，长按复制一下`, !copied);
 }
 
 /* ---------- 改密码（设置里点开） ---------- */
@@ -2331,7 +2416,7 @@ function checkNewPassword() {
   const el = $('#passwordForm .field-msg[data-for="next2"]');
   const typed = !!f.elements.next2.value;
   const same = f.elements.next.value === f.elements.next2.value;
-  el.textContent = typed ? (same ? '两次输入一致' : '两次输入的新密码不一样') : '';
+  el.textContent = typed ? (same ? T`两次输入一致` : T`两次输入的新密码不一样`) : '';
   el.classList.toggle('ok', typed && same);
   el.classList.toggle('err', typed && !same);
 }
@@ -2343,30 +2428,30 @@ async function submitPassword(e) {
   const next = f.elements.next.value;
   const msg = $('#pwMsg');
   msg.textContent = '';
-  if (!current) { msg.textContent = '先输入现在的密码'; return; }
-  if (next.length < 6) { msg.textContent = '新密码至少 6 位'; return; }
-  if (next !== f.elements.next2.value) { msg.textContent = '两次输入的新密码不一样'; return; }
-  if (next === current) { msg.textContent = '新密码和现在的一样'; return; }
+  if (!current) { msg.textContent = T`先输入现在的密码`; return; }
+  if (next.length < 6) { msg.textContent = T`新密码至少 6 位`; return; }
+  if (next !== f.elements.next2.value) { msg.textContent = T`两次输入的新密码不一样`; return; }
+  if (next === current) { msg.textContent = T`新密码和现在的一样`; return; }
   await busy($('#pwSubmit'), async () => {
     try {
       if (!state.user) { closeSheet($('#passwordDialog')); return openAuth('login'); }
       // 先用现在的密码登录一次：确认是本人，也满足 Supabase「刚登录过才能改密码」的设置
       const { error } = await sb.auth.signInWithPassword({ email: state.user.email, password: current });
-      if (error) { msg.textContent = /Invalid login credentials/i.test(error.message) ? '现在的密码不对' : errMsg(error); return; }
+      if (error) { msg.textContent = /Invalid login credentials/i.test(error.message) ? T`现在的密码不对` : errMsg(error); return; }
       await must(sb.auth.updateUser({ password: next }));
       f.reset();
       closeSheet($('#passwordDialog'));
-      toast('密码改好了，下次用新密码登录');
+      toast(T`密码改好了，下次用新密码登录`);
     } catch (err) {
       msg.textContent = errMsg(err);
     }
   });
 }
 
-/* ---------- 设置（右下角）：编辑榜单、管理评论、改密码、导出备份、解绑、退出登录 ----------
-   一个弹窗里分三页：main（目录）、lists（编辑榜单）、comments（管理评论），点一下滑进下一页，‹ 返回 */
+/* ---------- 设置（右下角）：语言、编辑榜单、管理评论、改密码、导出备份、解绑、退出登录 ----------
+   一个弹窗里分三页：main（目录）、lists（编辑榜单）、comments（管理评论），点一下滑进下一页，‹ 返回。
+   没登录的访客也能打开，只有语言和登录 */
 function openSettings(view = 'main') {
-  if (!state.me) return openAuth('login', '登录后才能用设置');
   closeMenus();
   settingsView = view;
   listEditing = null;
@@ -2387,8 +2472,8 @@ function setSettingsView(view) {
 }
 
 function renderSettings() {
-  if (!state.me) return;
   const body = $('#settingsBody');
+  if (!state.me) { body.innerHTML = settingsGuestHtml(); return; }
   // 正在打字的时候重新画，别把字弄丢
   const typedList = $('#listRenameForm')?.elements.name.value;
   if (listEditing && typedList != null) listEditing.text = typedList;
@@ -2404,39 +2489,59 @@ function renderSettings() {
 
 function settingsHead(title, back = true) {
   return `<div class="sheet-head set-head">
-      ${back ? `<button type="button" class="back-btn" data-act="set-back">${BACK_ICON}<span>设置</span></button>` : ''}
+      ${back ? `<button type="button" class="back-btn" data-act="set-back">${BACK_ICON}<span>${T`设置`}</span></button>` : ''}
       <h2 id="settingsTitle">${esc(title)}</h2>
-      <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+      <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>`;
+}
+
+// 换语言那一行：两个选项各用自己的语言写，选错了也认得出来
+function langRowHtml() {
+  const option = (lang, code, name) => `<button type="button" role="radio" aria-checked="${LANG === lang}" data-act="lang" data-lang="${lang}" lang="${code}">${name}</button>`;
+  return `<div class="set-list">
+      <div class="set-row static"><span class="set-name">${T`语言`}</span>
+        <div class="seg" role="radiogroup" aria-label="${T`语言`}">${option('zh', 'zh-CN', '中文')}${option('en', 'en', 'English')}</div></div>
+    </div>`;
+}
+
+function settingsGuestHtml() {
+  return `${settingsHead(T`设置`, false)}
+    ${langRowHtml()}
+    <p class="set-group">${T`账户`}</p>
+    <div class="set-list">
+      <button type="button" class="set-row" data-act="login"><span class="set-name">${ALLOW_SIGNUP ? T`登录 / 注册` : T`登录`}</span>${CHEVRON}</button>
+    </div>
+    <p class="set-note">${T`登录后，这里还可以编辑榜单、管理评论、改密码、导出备份。`}</p>`;
 }
 
 function settingsMainHtml() {
   const me = state.me;
   const lists = listsOf(me.board_id);
   const others = partners();
-  const n = settingsData && !settingsData.loading && !settingsData.error ? `${settingsData.mine.length} 条` : '';
-  return `${settingsHead('设置', false)}
-    <p class="set-group">榜单</p>
+  const n = settingsData && !settingsData.loading && !settingsData.error ? T`${settingsData.mine.length} 条` : '';
+  return `${settingsHead(T`设置`, false)}
+    ${langRowHtml()}
+    <p class="set-group">${T`榜单`}</p>
     <div class="set-list">
-      <button type="button" class="set-row" data-act="set-lists"><span class="set-name">编辑榜单</span>`
-      + `<span class="set-val">${esc(lists.map((l) => l.name).join('、') || '还没有')}</span>${CHEVRON}</button>
+      <button type="button" class="set-row" data-act="set-lists"><span class="set-name">${T`编辑榜单`}</span>`
+      + `<span class="set-val">${esc(lists.map((l) => l.name).join(T`、`) || T`还没有`)}</span>${CHEVRON}</button>
     </div>
-    <p class="set-group">留言</p>
+    <p class="set-group">${T`留言`}</p>
     <div class="set-list">
-      <button type="button" class="set-row" data-act="set-comments"><span class="set-name">管理评论</span><span class="set-val">${n}</span>${CHEVRON}</button>
+      <button type="button" class="set-row" data-act="set-comments"><span class="set-name">${T`管理评论`}</span><span class="set-val">${n}</span>${CHEVRON}</button>
     </div>
-    <p class="set-group">图片</p>
+    <p class="set-group">${T`图片`}</p>
     <div class="set-list">
-      <button type="button" class="set-row" data-act="set-photos"><span class="set-name">压缩以前的大图</span><span class="set-val">${esc(shrinkSummary())}</span>${CHEVRON}</button>
+      <button type="button" class="set-row" data-act="set-photos"><span class="set-name">${T`压缩以前的大图`}</span><span class="set-val">${esc(shrinkSummary())}</span>${CHEVRON}</button>
     </div>
-    <p class="set-group">账户</p>
+    <p class="set-group">${T`账户`}</p>
     <div class="set-list">
-      <button type="button" class="set-row" data-act="password"><span class="set-name">改密码</span>${CHEVRON}</button>
-      <button type="button" class="set-row" data-act="set-backup"><span class="set-name">导出备份</span><span class="set-val">文字资料，或连图片一起打包</span>${CHEVRON}</button>
-      ${others.length ? `<button type="button" class="set-row" data-act="unbind"><span class="set-name">取消和 ${esc(others.map(displayName).join('、'))} 的绑定</span></button>` : ''}
-      <button type="button" class="set-row danger-row" data-act="logout"><span class="set-name">退出登录</span></button>
+      <button type="button" class="set-row" data-act="password"><span class="set-name">${T`改密码`}</span>${CHEVRON}</button>
+      <button type="button" class="set-row" data-act="set-backup"><span class="set-name">${T`导出备份`}</span><span class="set-val">${T`文字资料，或连图片一起打包`}</span>${CHEVRON}</button>
+      ${others.length ? `<button type="button" class="set-row" data-act="unbind"><span class="set-name">${T`取消和 ${esc(others.map(displayName).join(T`、`))} 的绑定`}</span></button>` : ''}
+      <button type="button" class="set-row danger-row" data-act="logout"><span class="set-name">${T`退出登录`}</span></button>
     </div>
-    <p class="set-foot">登录的账号：${esc(me.username)}</p>`;
+    <p class="set-foot">${T`登录的账号：${esc(me.username)}`}</p>`;
 }
 
 function settingsListsHtml(typedNew = '') {
@@ -2445,38 +2550,38 @@ function settingsListsHtml(typedNew = '') {
   const others = partners();
   const rows = lists.map((l) => (listEditing?.id === l.id
     ? `<form class="set-row set-edit" id="listRenameForm" data-id="${esc(l.id)}" novalidate>
-        <input name="name" maxlength="${MAX_LIST}" value="${esc(listEditing.text ?? l.name)}" aria-label="榜单的新名字" autocomplete="off" enterkeyhint="done">
-        <button type="submit" class="primary small-btn" id="listRenameSubmit">保存</button>
-        <button type="button" class="ghost small-btn" data-act="list-rename-cancel">取消</button>
+        <input name="name" maxlength="${MAX_LIST}" value="${esc(listEditing.text ?? l.name)}" aria-label="${T`榜单的新名字`}" autocomplete="off" enterkeyhint="done">
+        <button type="submit" class="primary small-btn" id="listRenameSubmit">${T`保存`}</button>
+        <button type="button" class="ghost small-btn" data-act="list-rename-cancel">${T`取消`}</button>
       </form>`
     : `<div class="set-row static">
-        <span class="set-name">${esc(l.name)}</span><span class="set-val">${count(l.id)} 个</span>
-        <button type="button" class="ghost small-btn" data-act="list-rename" data-id="${esc(l.id)}">改名</button>
-        <button type="button" class="danger small-btn" data-act="list-delete" data-id="${esc(l.id)}"${lists.length < 2 ? ' disabled title="至少要留一份榜单"' : ''}>删除</button>
+        <span class="set-name">${esc(l.name)}</span><span class="set-val">${T`${count(l.id)} 个`}</span>
+        <button type="button" class="ghost small-btn" data-act="list-rename" data-id="${esc(l.id)}">${T`改名`}</button>
+        <button type="button" class="danger small-btn" data-act="list-delete" data-id="${esc(l.id)}"${lists.length < 2 ? ` disabled title="${T`至少要留一份榜单`}"` : ''}>${T`删除`}</button>
       </div>`)).join('');
-  return `${settingsHead('编辑榜单')}
-    <div class="set-list">${rows || '<p class="empty-note">还没有榜单</p>'}</div>
+  return `${settingsHead(T`编辑榜单`)}
+    <div class="set-list">${rows || `<p class="empty-note">${T`还没有榜单`}</p>`}</div>
     <form class="set-add" id="listAddForm" novalidate>
-      <input name="name" maxlength="${MAX_LIST}" value="${esc(typedNew)}" placeholder="新榜单的名字，比如 Montreal、奶茶、电影" aria-label="新榜单的名字" autocomplete="off" enterkeyhint="done">
-      <button type="submit" class="ghost small-btn" id="listAddSubmit">添加</button>
+      <input name="name" maxlength="${MAX_LIST}" value="${esc(typedNew)}" placeholder="${T`新榜单的名字，比如 Montreal、奶茶、电影`}" aria-label="${T`新榜单的名字`}" autocomplete="off" enterkeyhint="done">
+      <button type="submit" class="ghost small-btn" id="listAddSubmit">${T`添加`}</button>
     </form>
-    <p class="set-note">删除一份榜单，里面的标签、图片和别人的投票会一起删掉，不能恢复${others.length ? `；和你绑定的 ${esc(others.map(displayName).join('、'))} 也会一起没了这份榜单` : ''}。至少要留一份。</p>`;
+    <p class="set-note">${T`删除一份榜单，里面的标签、图片和别人的投票会一起删掉，不能恢复${others.length ? T`；和你绑定的 ${esc(others.map(displayName).join(T`、`))} 也会一起没了这份榜单` : ''}。至少要留一份。`}</p>`;
 }
 
 // 某条留言在哪份榜单上
 function whereOf(boardId) {
-  if (state.me && boardId === state.me.board_id) return '我的榜单';
+  if (state.me && boardId === state.me.board_id) return T`我的榜单`;
   if (isClosed(boardId)) return boardOf(boardId).name;
   const t = boardTitle(boardId);
-  return t ? `${t} 的榜单` : '某份榜单';
+  return t ? T`${t} 的榜单` : T`某份榜单`;
 }
 
 function settingsCommentsHtml() {
   const d = settingsData;
-  const head = settingsHead('管理评论');
-  if (!d || d.loading) return `${head}<p class="empty-note">加载中…</p>`;
-  if (d.error) return `${head}<p class="empty-note">加载失败：${esc(d.error)}</p>`;
-  if (!d.mine.length) return `${head}<p class="empty-note">还没有写过评论。去别人的榜单下面「锐评锐评」吧</p>`;
+  const head = settingsHead(T`管理评论`);
+  if (!d || d.loading) return `${head}<p class="empty-note">${T`加载中…`}</p>`;
+  if (d.error) return `${head}<p class="empty-note">${T`加载失败：${esc(d.error)}`}</p>`;
+  if (!d.mine.length) return `${head}<p class="empty-note">${T`还没有写过评论。去别人的榜单下面「锐评锐评」吧`}</p>`;
   const list = [...d.mine].sort(newestFirst);
   const n = d.selected.size;
   const allOn = n === list.length;
@@ -2487,22 +2592,22 @@ function settingsCommentsHtml() {
     const replies = descendantsOf(c.id, d.all).length;
     const body = d.editingId === c.id
       ? `<form class="c-form cm-form" id="cmEditForm" data-id="${esc(c.id)}" novalidate>
-          <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" aria-label="改评论">${esc(d.editText ?? c.body)}</textarea>
+          <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" aria-label="${T`改评论`}">${esc(d.editText ?? c.body)}</textarea>
           <div class="c-form-foot">
             <span class="count">${(d.editText ?? c.body).length}/${MAX_COMMENT}</span>
-            <button type="button" class="ghost small-btn" data-act="cm-edit-cancel">取消</button>
-            <button type="submit" class="primary small-btn" id="cmEditSubmit">保存</button>
+            <button type="button" class="ghost small-btn" data-act="cm-edit-cancel">${T`取消`}</button>
+            <button type="submit" class="primary small-btn" id="cmEditSubmit">${T`保存`}</button>
           </div>
         </form>`
-      : `<p class="cm-body">${parent ? `<span class="c-to">回复 @${esc(nameOf(parent.author_id))}：</span>` : ''}${esc(c.body)}${isEdited(c) ? '<i class="c-edited">（已编辑）</i>' : ''}</p>
+      : `<p class="cm-body">${parent ? `<span class="c-to">${T`回复 @${esc(nameOf(parent.author_id))}：`}</span>` : ''}${esc(c.body)}${isEdited(c) ? `<i class="c-edited">${T`（已编辑）`}</i>` : ''}</p>
         <div class="c-actions">
-          <button type="button" class="link" data-act="cm-edit" data-id="${esc(c.id)}">编辑</button>
-          <button type="button" class="link" data-act="cm-delete-one" data-id="${esc(c.id)}">删除</button>
-          <button type="button" class="link" data-act="cm-go" data-id="${esc(c.id)}">去看看</button>
-          ${replies ? `<span class="muted small">有 ${replies} 条回复</span>` : ''}
+          <button type="button" class="link" data-act="cm-edit" data-id="${esc(c.id)}">${T`编辑`}</button>
+          <button type="button" class="link" data-act="cm-delete-one" data-id="${esc(c.id)}">${T`删除`}</button>
+          <button type="button" class="link" data-act="cm-go" data-id="${esc(c.id)}">${T`去看看`}</button>
+          ${replies ? `<span class="muted small">${T`有 ${replies} 条回复`}</span>` : ''}
         </div>`;
     return `<div class="cm-item${on ? ' on' : ''}" data-id="${esc(c.id)}">
-        <label class="cm-check"><input type="checkbox" data-cm="${esc(c.id)}"${on ? ' checked' : ''} aria-label="选中这条"></label>
+        <label class="cm-check"><input type="checkbox" data-cm="${esc(c.id)}"${on ? ' checked' : ''} aria-label="${T`选中这条`}"></label>
         <div class="cm-main">
           <p class="cm-meta">${esc(whereOf(c.board_id))} · ${esc(shortDate(c.created_at))}</p>
           ${body}
@@ -2511,9 +2616,9 @@ function settingsCommentsHtml() {
   }).join('');
   return `${head}
     <div class="cm-bar">
-      <label class="cm-all"><input type="checkbox" id="cmAll"${allOn ? ' checked' : ''}> 全选</label>
-      <span class="muted small">${n ? `已选 ${n} 条` : `一共 ${list.length} 条`}</span>
-      <button type="button" class="danger small-btn" data-act="cm-delete"${n ? '' : ' disabled'}>删除所选</button>
+      <label class="cm-all"><input type="checkbox" id="cmAll"${allOn ? ' checked' : ''}> ${T`全选`}</label>
+      <span class="muted small">${n ? T`已选 ${n} 条` : T`一共 ${list.length} 条`}</span>
+      <button type="button" class="danger small-btn" data-act="cm-delete"${n ? '' : ' disabled'}>${T`删除所选`}</button>
     </div>
     <div class="cm-list">${items}</div>`;
 }
@@ -2551,11 +2656,11 @@ async function deleteMyComments(ids, btn) {
   if (!ids.length) return;
   const gone = new Set();
   ids.forEach((id) => descendantsOf(id, d.all).forEach((c) => { if (!ids.includes(c.id)) gone.add(c.id); }));
-  const extra = gone.size ? `\n\n回复它们的 ${gone.size} 条留言也会一起删掉。` : '';
-  if (!confirm(`删除${ids.length > 1 ? `选中的 ${ids.length} 条评论` : '这条评论'}？${extra}\n删了就不能恢复。`)) return;
+  const extra = gone.size ? T`\n\n回复它们的 ${gone.size} 条留言也会一起删掉。` : '';
+  if (!confirm(T`删除${ids.length > 1 ? T`选中的 ${ids.length} 条评论` : T`这条评论`}？${extra}\n删了就不能恢复。`)) return;
   await busy(btn, async () => {
     await must(sb.from('comments').delete().in('id', ids));
-    toast(`删掉了 ${ids.length} 条`);
+    toast(T`删掉了 ${ids.length} 条`);
     ids.forEach((id) => d.selected.delete(id));
     await loadMyComments();
     refreshComments();
@@ -2567,12 +2672,12 @@ async function saveMyComment(e) {
   const d = settingsData;
   const id = e.target.dataset.id;
   const body = e.target.elements.body.value.trim();
-  if (!body) { toast('先写点什么', true); return; }
+  if (!body) { toast(T`先写点什么`, true); return; }
   await busy($('#cmEditSubmit'), async () => {
     const rows = await must(sb.from('comments').update({ body }).eq('id', id).select());
     d.editingId = null;
     d.editText = null;
-    if (!rows.length) toast('评论已消失', true); else toast('改好了');
+    if (!rows.length) toast(T`评论已消失`, true); else toast(T`改好了`);
     await loadMyComments();
     refreshComments();
   });
@@ -2609,8 +2714,8 @@ const sizeText = (bytes) => (bytes >= 1048576 ? `${mbOf(bytes)} MB` : `${Math.ma
 function shrinkSummary() {
   const j = shrinkJob;
   if (!j || j.phase === 'scan') return '';
-  if (j.phase === 'run') return '正在压缩…';
-  return j.items.length ? `${j.items.length} 张大图` : '都是小图了';
+  if (j.phase === 'run') return T`正在压缩…`;
+  return j.items.length ? T`${j.items.length} 张大图` : T`都是小图了`;
 }
 
 // 同时最多跑 limit 个
@@ -2627,21 +2732,24 @@ async function mapLimit(list, limit, fn) {
   return out;
 }
 
+// 一张图的文件大小（只问大小，不下载）；问不到就当 0
+async function photoSize(src) {
+  try {
+    const res = await fetch(photoUrl(src), { method: 'HEAD' });
+    return res.ok ? Number(res.headers.get('content-length')) || 0 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 // 看看自己库里哪些图大于 1.5 MB（只问文件大小，不下载）
 async function scanBigPhotos() {
   const job = { phase: 'scan', items: [], bytes: 0, pos: 0, done: 0, failed: 0, saved: 0, stop: false };
   shrinkJob = job;
   renderSettings();
   const all = state.myRestaurants.flatMap((r) => (r.photos || []).map((p) => ({ rid: r.id, board: r.board_id, src: p.src })));
-  const sizes = await mapLimit(all, 6, async (it) => {
-    if (/\.gif$/i.test(it.src)) return 0; // 动图不压（压了就不会动了）
-    try {
-      const res = await fetch(photoUrl(it.src), { method: 'HEAD' });
-      return res.ok ? Number(res.headers.get('content-length')) || 0 : 0;
-    } catch {
-      return 0;
-    }
-  });
+  // 动图不压（压了就不会动了）
+  const sizes = await mapLimit(all, 6, (it) => (/\.gif$/i.test(it.src) ? 0 : photoSize(it.src)));
   if (shrinkJob !== job) return;
   job.items = all.map((it, k) => ({ ...it, size: sizes[k] })).filter((it) => it.size > KEEP_BYTES);
   job.bytes = job.items.reduce((s, it) => s + it.size, 0);
@@ -2675,13 +2783,13 @@ async function runShrink() {
   job.bytes = job.items.reduce((s, it) => s + it.size, 0);
   job.phase = 'done';
   if ($('#settingsDialog').open) renderSettings();
-  toast(job.done ? `压缩好了 ${job.done} 张，省下 ${mbOf(job.saved)} MB` : '没有压缩成功的图片', !job.done);
+  toast(job.done ? T`压缩好了 ${job.done} 张，省下 ${mbOf(job.saved)} MB` : T`没有压缩成功的图片`, !job.done);
 }
 
 // 压缩一张：下载原图 → 缩成长边 2048 → 传上去 → 换掉标签里的那一张 → 删掉原图。返回省下了多少字节
 async function shrinkPhoto(it) {
   const res = await fetch(photoUrl(it.src));
-  if (!res.ok) throw new Error(`下载原图失败（${res.status}）`);
+  if (!res.ok) throw new Error(T`下载原图失败（${res.status}）`);
   const blob = await res.blob();
   const img = await loadImage(blob);
   let out;
@@ -2713,39 +2821,39 @@ async function shrinkPhoto(it) {
     }
   }
   removeFiles([path]);
-  throw new Error('这个标签刚好有人在改，下次再压缩它');
+  throw new Error(T`这个标签刚好有人在改，下次再压缩它`);
 }
 
 function settingsPhotosHtml() {
   const j = shrinkJob;
   let body;
   if (!j || j.phase === 'scan') {
-    body = '<p class="empty-note">正在看你的榜单里有多少大图…</p>';
+    body = `<p class="empty-note">${T`正在看你的榜单里有多少大图…`}</p>`;
   } else if (j.phase === 'run') {
     const pct = Math.round((100 * (j.done + j.failed)) / j.items.length);
-    body = `<div class="photo-progress"><div class="pp-row"><span>正在压缩第 ${j.pos} / ${j.items.length} 张…</span><span>省下 ${mbOf(j.saved)} MB</span></div>`
+    body = `<div class="photo-progress"><div class="pp-row"><span>${T`正在压缩第 ${j.pos} / ${j.items.length} 张…`}</span><span>${T`省下 ${mbOf(j.saved)} MB`}</span></div>`
       + `<div class="pp-bar"><i style="width:${pct}%"></i></div></div>`
-      + '<p class="set-note">压缩的时候别关掉设置（关掉就会停下，下次进来可以接着压）。</p>'
-      + '<button type="button" class="ghost block shrink-btn" data-act="shrink-stop">停下</button>';
+      + `<p class="set-note">${T`压缩的时候别关掉设置（关掉就会停下，下次进来可以接着压）。`}</p>`
+      + `<button type="button" class="ghost block shrink-btn" data-act="shrink-stop">${T`停下`}</button>`;
   } else {
     const result = j.phase === 'done'
-      ? `<p class="set-note${j.failed ? ' err' : ''}">压缩好了 ${j.done} 张，省下 ${mbOf(j.saved)} MB${j.failed ? `；有 ${j.failed} 张没成功${j.lastError ? `（${esc(j.lastError)}）` : ''}` : ''}。</p>`
+      ? `<p class="set-note${j.failed ? ' err' : ''}">${T`压缩好了 ${j.done} 张，省下 ${mbOf(j.saved)} MB${j.failed ? T`；有 ${j.failed} 张没成功${j.lastError ? T`（${esc(j.lastError)}）` : ''}` : ''}。`}</p>`
       : '';
     body = j.items.length
-      ? `${result}<div class="shrink-sum"><b>${j.items.length}</b> 张大图，一共 <b>${mbOf(j.bytes)}</b> MB</div>`
-        + `<button type="button" class="primary block shrink-btn" data-act="shrink-start">${j.phase === 'done' ? '再试一次' : '开始压缩'}</button>`
-      : `${result}<p class="shrink-sum">你的榜单里没有需要压缩的大图了</p>`;
+      ? `${result}<div class="shrink-sum"><b>${j.items.length}</b> ${T`张大图，一共`} <b>${mbOf(j.bytes)}</b> MB</div>`
+        + `<button type="button" class="primary block shrink-btn" data-act="shrink-start">${j.phase === 'done' ? T`再试一次` : T`开始压缩`}</button>`
+      : `${result}<p class="shrink-sum">${T`你的榜单里没有需要压缩的大图了`}</p>`;
   }
-  return `${settingsHead('压缩以前的大图')}
-    <p class="set-note">如果点开图片感觉到明显卡顿，请尝试压缩图片，压缩后画质会略微降低但不影响观感（此操作仅影响当前榜单）</p>
-    <p class="set-note">必要时请备份或下载原图。</p>
-    <button type="button" class="link set-link" data-act="set-backup">去导出备份（可以连原图一起打包）</button>
+  return `${settingsHead(T`压缩以前的大图`)}
+    <p class="set-note">${T`如果点开图片感觉到明显卡顿，请尝试压缩图片，压缩后画质会略微降低但不影响观感（此操作仅影响当前榜单）`}</p>
+    <p class="set-note">${T`必要时请备份或下载原图。`}</p>
+    <button type="button" class="link set-link" data-act="set-backup">${T`去导出备份（可以连原图一起打包）`}</button>
     ${body}`;
 }
 
 /* ---------- 榜单：添加（左上角下拉框、设置里）、改名、删除 ---------- */
 function openListDialog() {
-  if (!state.me) return openAuth('login', '登录后才能添加榜单');
+  if (!state.me) return openAuth('login', T`登录后才能添加榜单`);
   if (!isOwn()) return;
   closeMenus();
   const f = $('#listForm');
@@ -2757,12 +2865,12 @@ function openListDialog() {
 
 async function createList(raw) {
   const name = String(raw || '').replace(/\s+/g, ' ').trim();
-  if (!name) throw new Error('先写个名字');
-  if ([...name].length > MAX_LIST) throw new Error(`名字最多 ${MAX_LIST} 个字`);
-  if (listsOf(state.me.board_id).some((l) => l.name.toLowerCase() === name.toLowerCase())) throw new Error('已经有一份叫这个名字的榜单了');
+  if (!name) throw new Error(T`先写个名字`);
+  if ([...name].length > MAX_LIST) throw new Error(T`名字最多 ${MAX_LIST} 个字`);
+  if (listsOf(state.me.board_id).some((l) => l.name.toLowerCase() === name.toLowerCase())) throw new Error(T`已经有一份叫这个名字的榜单了`);
   const rows = await must(sb.from('lists').insert({ board_id: state.me.board_id, name }).select());
   const row = rows?.[0];
-  if (!row) throw new Error('没建成功，刷新一下再试');
+  if (!row) throw new Error(T`没建成功，刷新一下再试`);
   state.lists.push(row);
   return row;
 }
@@ -2789,7 +2897,7 @@ async function submitListDialog(e) {
       window.scrollTo({ top: 0 });
       animateBoard();
     }
-    toast(`「${row.name}」建好了，点「添加」放第一个进去吧`);
+    toast(T`「${row.name}」建好了，点「添加」放第一个进去吧`);
   });
 }
 
@@ -2799,7 +2907,7 @@ async function addListInline(e) {
   await busy($('#listAddSubmit'), async () => {
     const row = await createList(f.elements.name.value);
     f.elements.name.value = '';
-    toast(`「${row.name}」建好了`);
+    toast(T`「${row.name}」建好了`);
     renderAll();
     animateIn([$$('#settingsBody .set-list .set-row').pop()], { y: 6 });
   });
@@ -2822,16 +2930,16 @@ async function saveListRename(e) {
   const name = f.elements.name.value.replace(/\s+/g, ' ').trim();
   const l = state.lists.find((x) => x.id === id);
   if (!l) return;
-  if (!name) { toast('先写个名字', true); return; }
+  if (!name) { toast(T`先写个名字`, true); return; }
   if (name === l.name) { listEditing = null; renderSettings(); return; }
-  if (listsOf(l.board_id).some((x) => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) { toast('已经有一份叫这个名字的榜单了', true); return; }
+  if (listsOf(l.board_id).some((x) => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) { toast(T`已经有一份叫这个名字的榜单了`, true); return; }
   await busy($('#listRenameSubmit'), async () => {
     const rows = await must(sb.from('lists').update({ name }).eq('id', id).select());
-    if (!rows.length) throw new Error('这份榜单刚被删掉了');
+    if (!rows.length) throw new Error(T`这份榜单刚被删掉了`);
     if (wantListName && wantListName.toLowerCase() === l.name.toLowerCase()) wantListName = rows[0].name;
     Object.assign(l, rows[0]);
     listEditing = null;
-    toast('改好了');
+    toast(T`改好了`);
     renderAll();
   });
 }
@@ -2840,28 +2948,28 @@ async function deleteList(btn) {
   const l = state.lists.find((x) => x.id === btn.dataset.id);
   if (!l) return;
   const lists = listsOf(l.board_id);
-  if (lists.length < 2) { toast('至少要留一份榜单', true); return; }
+  if (lists.length < 2) { toast(T`至少要留一份榜单`, true); return; }
   const items = state.myRestaurants.filter((r) => r.list_id === l.id);
   const others = partners();
-  const what = items.length ? `里面的 ${items.length} 个标签、它们的图片和别人的投票都会一起删掉，不能恢复。` : '这份榜单现在是空的。';
-  const shared = others.length ? `\n和你绑定的 ${others.map(displayName).join('、')} 也会一起没了这份榜单。` : '';
-  if (!confirm(`删除「${l.name}」？\n\n${what}${shared}`)) return;
+  const what = items.length ? T`里面的 ${items.length} 个标签、它们的图片和别人的投票都会一起删掉，不能恢复。` : T`这份榜单现在是空的。`;
+  const shared = others.length ? T`\n和你绑定的 ${others.map(displayName).join(T`、`)} 也会一起没了这份榜单。` : '';
+  if (!confirm(T`删除「${l.name}」？\n\n${what}${shared}`)) return;
   await busy(btn, async () => {
     // 先记下要删的图片（标签删掉以后就查不到了）
     const rows = await must(sb.from('restaurants').select('photos').eq('list_id', l.id));
     await must(sb.from('lists').delete().eq('id', l.id));
-    toast(`「${l.name}」删掉了`);
+    toast(T`「${l.name}」删掉了`);
     await loadAll();
     removePhotoFiles(rows.flatMap((r) => r.photos || []));
   });
 }
 
 async function unbind(btn) {
-  const names = partners().map(displayName).join('、');
-  if (!confirm(`取消和 ${names} 的绑定？\n\n解绑后你们各自保留一份现在的排行（所有榜单都复制一份），之后各记各的，互相看不到对方新加的东西。`)) return;
+  const names = partners().map(displayName).join(T`、`);
+  if (!confirm(T`取消和 ${names} 的绑定？\n\n解绑后你们各自保留一份现在的排行（所有榜单都复制一份），之后各记各的，互相看不到对方新加的东西。`)) return;
   await busy(btn, async () => {
     await must(sb.rpc('unbind'));
-    toast('已取消绑定');
+    toast(T`已取消绑定`);
     await loadAll();
   });
 }
@@ -2908,11 +3016,11 @@ function saveFile(blob, name) {
 function exportBackup() {
   if (!state.me) return;
   saveFile(new Blob([JSON.stringify(backupData(), null, 2)], { type: 'application/json' }), `ruiping-backup-${today()}.json`);
-  toast('备份开始下载了');
+  toast(T`备份开始下载了`);
 }
 
 // 文件夹、文件名里不能有的字符换成 _
-const safeName = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || '未命名';
+const safeName = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || T`未命名`;
 
 // 要打包的每张图：在 ZIP 里叫「图片/榜单/标签/1.jpg」（同一份榜单里同名的标签加上 (2)、(3)）
 function backupPhotos() {
@@ -2922,7 +3030,7 @@ function backupPhotos() {
   [...state.myRestaurants].sort(byCreated).forEach((r) => {
     const photos = r.photos || [];
     if (!photos.length) return;
-    const folder = `图片/${safeName(lists.find((l) => l.id === r.list_id)?.name || '其他')}`;
+    const folder = T`图片/${safeName(lists.find((l) => l.id === r.list_id)?.name || T`其他`)}`;
     let dir = `${folder}/${safeName(r.name)}`;
     for (let k = 2; used.has(dir.toLowerCase()); k++) dir = `${folder}/${safeName(r.name)} (${k})`;
     used.add(dir.toLowerCase());
@@ -2939,14 +3047,7 @@ async function scanBackup() {
   const job = { phase: 'size', items: backupPhotos(), bytes: 0, pos: 0, got: 0, failed: 0, stop: false };
   backupJob = job;
   renderSettings();
-  const sizes = await mapLimit(job.items, 6, async (it) => {
-    try {
-      const res = await fetch(photoUrl(it.src), { method: 'HEAD' });
-      return res.ok ? Number(res.headers.get('content-length')) || 0 : 0;
-    } catch {
-      return 0;
-    }
-  });
+  const sizes = await mapLimit(job.items, 6, (it) => photoSize(it.src));
   if (backupJob !== job) return;
   job.items.forEach((it, k) => { it.size = sizes[k]; });
   job.bytes = sizes.reduce((s, n) => s + n, 0);
@@ -2961,6 +3062,7 @@ async function runBackupZip() {
   Object.assign(job, { phase: 'run', pos: 0, got: 0, failed: 0, stop: false });
   renderSettings();
   const files = new Array(job.items.length);
+  const paint = () => { if (backupJob === job && settingsView === 'backup' && $('#settingsDialog').open) renderSettings(); };
   await mapLimit(job.items, 3, async (it, k) => {
     if (job.stop || backupJob !== job) return;
     try {
@@ -2973,13 +3075,13 @@ async function runBackupZip() {
       job.failed++;
     }
     job.pos++;
-    soon(() => { if (backupJob === job && settingsView === 'backup' && $('#settingsDialog').open) renderSettings(); });
+    soon(paint);
   });
   if (backupJob !== job) return; // 设置关了：不要了
   if (job.stop) {
     job.phase = 'ready';
     renderSettings();
-    toast('已经停下，没有导出');
+    toast(T`已经停下，没有导出`);
     return;
   }
   job.phase = 'zip';
@@ -2998,7 +3100,7 @@ async function runBackupZip() {
   job.phase = 'done';
   job.zipSize = zip.size;
   renderSettings();
-  toast(job.failed ? `打包好了，开始下载；有 ${job.failed} 张图没下载下来` : '打包好了，开始下载', !!job.failed);
+  toast(job.failed ? T`打包好了，开始下载；有 ${job.failed} 张图没下载下来` : T`打包好了，开始下载`, !!job.failed);
 }
 
 // CRC-32：ZIP 里每个文件都要带一个校验码
@@ -3075,28 +3177,28 @@ function settingsBackupHtml() {
   const n = j?.items.length || 0;
   let zip;
   if (!j || j.phase === 'size') {
-    zip = '<p class="empty-note">正在算图片一共多大…</p>';
+    zip = `<p class="empty-note">${T`正在算图片一共多大…`}</p>`;
   } else if (j.phase === 'run') {
     const pct = n ? Math.round((100 * j.pos) / n) : 100;
-    zip = `<div class="photo-progress"><div class="pp-row"><span>正在下载图片 ${j.pos} / ${n}</span><span>${sizeText(j.got)}</span></div>`
+    zip = `<div class="photo-progress"><div class="pp-row"><span>${T`正在下载图片 ${j.pos} / ${n}`}</span><span>${sizeText(j.got)}</span></div>`
       + `<div class="pp-bar"><i style="width:${pct}%"></i></div></div>`
-      + '<p class="set-note">打包的时候别关掉设置（关掉就会停下）。</p>'
-      + '<button type="button" class="ghost block shrink-btn" data-act="backup-stop">停下</button>';
+      + `<p class="set-note">${T`打包的时候别关掉设置（关掉就会停下）。`}</p>`
+      + `<button type="button" class="ghost block shrink-btn" data-act="backup-stop">${T`停下`}</button>`;
   } else if (j.phase === 'zip') {
-    zip = '<p class="empty-note">图片都下载好了，正在打包…</p>';
+    zip = `<p class="empty-note">${T`图片都下载好了，正在打包…`}</p>`;
   } else {
     const done = j.phase === 'done'
-      ? `<p class="set-note${j.failed ? ' err' : ''}">打包好了（${sizeText(j.zipSize)}），已经开始下载${j.failed ? `；有 ${j.failed} 张图没下载下来，可以再打包一次` : ''}。</p>`
+      ? `<p class="set-note${j.failed ? ' err' : ''}">${T`打包好了（${sizeText(j.zipSize)}），已经开始下载${j.failed ? T`；有 ${j.failed} 张图没下载下来，可以再打包一次` : ''}。`}</p>`
       : '';
     zip = n
-      ? `${done}<button type="button" class="primary block shrink-btn" data-act="backup-zip">连图片一起打包（ZIP，${n} 张图，约 ${sizeText(j.bytes)}）</button>`
-      : `${done}<p class="set-note">你的榜单里还没有图片，只导出文字资料就行。</p>`;
+      ? `${done}<button type="button" class="primary block shrink-btn" data-act="backup-zip">${T`连图片一起打包（ZIP，${n} 张图，约 ${sizeText(j.bytes)}）`}</button>`
+      : `${done}<p class="set-note">${T`你的榜单里还没有图片，只导出文字资料就行。`}</p>`;
   }
-  return `${settingsHead('导出备份')}
-    <p class="set-note">把你自己榜单里的所有标签（所有榜单都算）存成文件，放在自己的电脑或手机里。</p>
-    <button type="button" class="ghost block shrink-btn" data-act="backup-json">只导出文字资料（JSON，很小，图片只存链接）</button>
+  return `${settingsHead(T`导出备份`)}
+    <p class="set-note">${T`把你自己榜单里的所有标签（所有榜单都算）存成文件，放在自己的电脑或手机里。`}</p>
+    <button type="button" class="ghost block shrink-btn" data-act="backup-json">${T`只导出文字资料（JSON，很小，图片只存链接）`}</button>
     ${zip}
-    <p class="set-note">ZIP 里有 backup.json 和每张图的原文件，按「图片 / 榜单 / 标签」分好文件夹。图片多的话文件比较大，建议在电脑上、连着 Wi-Fi 导出。压缩以前的大图之前先打包一份，就能留住原图。</p>`;
+    <p class="set-note">${T`ZIP 里有 backup.json 和每张图的原文件，按「图片 / 榜单 / 标签」分好文件夹。图片多的话文件比较大，建议在电脑上、连着 Wi-Fi 导出。压缩以前的大图之前先打包一份，就能留住原图。`}</p>`;
 }
 
 /* ---------- 留言（锐评锐评）：在页面最下面 ----------
@@ -3123,19 +3225,19 @@ function renderComments() {
   const replies = new Map(roots.map((c) => [c.id, []]));
   all.filter((c) => c.parent_id).forEach((c) => replies.get(rootOf(c)?.id)?.push(c));
   const canWrite = !isOwn(); // 访客也显示按钮，点了先登录；自己的榜单不能评自己
-  let html = `<div class="c-head"><h3>留言</h3>${all.length ? `<span class="muted small">${all.length} 条</span>` : ''}</div>`;
+  let html = `<div class="c-head"><h3>${T`留言`}</h3>${all.length ? `<span class="muted small">${T`${all.length} 条`}</span>` : ''}</div>`;
   if (state.commentsError) {
-    box.innerHTML = `${html}<p class="empty-note">${esc(state.commentsError)}</p>`;
+    setHtml(box, `${html}<p class="empty-note">${esc(state.commentsError)}</p>`);
     return;
   }
   if (canWrite) {
     html += commentDraft?.mode === 'new'
       ? commentFormHtml()
-      : '<button type="button" class="ghost block c-write" data-act="comment">锐评锐评</button>';
+      : `<button type="button" class="ghost block c-write" data-act="comment">${T`锐评锐评`}</button>`;
   }
   html += roots.map((c) => threadHtml(c, replies.get(c.id).sort(byCreated), byIdC)).join('');
-  if (!roots.length) html += `<p class="empty-note">${isOwn() ? '还没有人来锐评你的榜单' : '还没有人锐评，来做第一个'}</p>`;
-  box.innerHTML = html;
+  if (!roots.length) html += `<p class="empty-note">${isOwn() ? T`还没有人来锐评你的榜单` : T`还没有人锐评，来做第一个`}</p>`;
+  setHtml(box, html);
 }
 
 function threadHtml(root, replies, byIdC) {
@@ -3157,17 +3259,17 @@ function commentHtml(c, { reply = false, to = null } = {}) {
   const mine = state.me && c.author_id === state.me.id;
   const toA = to ? profileOf(to.author_id) : null;
   const toHtml = to
-    ? `<span class="c-to">回复 <button type="button" class="c-at"${toA ? ` data-go-user="${esc(toA.username)}"` : ' disabled'}>@${esc(displayName(toA))}</button></span>`
+    ? `<span class="c-to">${T`回复 ${`<button type="button" class="c-at"${toA ? ` data-go-user="${esc(toA.username)}"` : ' disabled'}>@${esc(displayName(toA))}</button>`}`}</span>`
     : '';
   return `<article class="c-item${reply ? ' c-reply' : ''}" data-id="${esc(c.id)}">
-    <button type="button" class="c-ava"${go} aria-label="去看 ${name} 的榜单">${avatarHtml(a)}</button>
+    <button type="button" class="c-ava"${go} aria-label="${T`去看 ${name} 的榜单`}">${avatarHtml(a)}</button>
     <div class="c-main">
       <div class="c-meta"><button type="button" class="c-name"${go}>${name}</button>${toHtml}<span class="c-time">${esc(shortDate(c.created_at))}</span></div>
-      <p class="c-body">${esc(c.body)}${isEdited(c) ? '<i class="c-edited">（已编辑）</i>' : ''}</p>
+      <p class="c-body">${esc(c.body)}${isEdited(c) ? `<i class="c-edited">${T`（已编辑）`}</i>` : ''}</p>
       <div class="c-actions">
-        <button type="button" class="link" data-act="comment-reply" data-id="${esc(c.id)}">回复</button>
-        ${mine ? `<button type="button" class="link" data-act="comment-edit" data-id="${esc(c.id)}">编辑</button>
-        <button type="button" class="link" data-act="comment-delete" data-id="${esc(c.id)}">删除</button>` : ''}
+        <button type="button" class="link" data-act="comment-reply" data-id="${esc(c.id)}">${T`回复`}</button>
+        ${mine ? `<button type="button" class="link" data-act="comment-edit" data-id="${esc(c.id)}">${T`编辑`}</button>
+        <button type="button" class="link" data-act="comment-delete" data-id="${esc(c.id)}">${T`删除`}</button>` : ''}
       </div>
     </div>
   </article>`;
@@ -3175,12 +3277,12 @@ function commentHtml(c, { reply = false, to = null } = {}) {
 
 function commentFormHtml() {
   const d = commentDraft;
-  const label = d.mode === 'edit' ? '保存' : d.mode === 'reply' ? '回复' : '发布';
+  const label = d.mode === 'edit' ? T`保存` : d.mode === 'reply' ? T`回复` : T`发布`;
   return `<form class="c-form${d.mode === 'reply' ? ' c-reply-form' : ''}" id="commentForm" novalidate>
-    <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" placeholder="${esc(d.hint)}" aria-label="${d.mode === 'reply' ? '回复' : '留言'}">${esc(d.text)}</textarea>
+    <textarea name="body" rows="3" maxlength="${MAX_COMMENT}" placeholder="${esc(d.hint)}" aria-label="${d.mode === 'reply' ? T`回复` : T`留言`}">${esc(d.text)}</textarea>
     <div class="c-form-foot">
       <span class="count">${d.text.length}/${MAX_COMMENT}</span>
-      <button type="button" class="ghost small-btn" data-act="comment-cancel">取消</button>
+      <button type="button" class="ghost small-btn" data-act="comment-cancel">${T`取消`}</button>
       <button type="submit" class="primary small-btn" id="commentSubmit">${label}</button>
     </div>
   </form>`;
@@ -3199,7 +3301,7 @@ function openCommentBox(draft) {
 }
 
 function startComment() {
-  if (!state.me) return openAuth('login', '登录后才能锐评');
+  if (!state.me) return openAuth('login', T`登录后才能锐评`);
   if (isOwn()) return; // 不能评自己
   openCommentBox({ mode: 'new', hint: pick(COMMENT_HINTS) });
 }
@@ -3207,8 +3309,8 @@ function startComment() {
 function startReply(id) {
   const c = state.comments.find((x) => x.id === id);
   if (!c) return;
-  if (!state.me) return openAuth('login', '登录后才能回复');
-  openCommentBox({ mode: 'reply', parentId: id, hint: `回复 @${nameOf(c.author_id)}` });
+  if (!state.me) return openAuth('login', T`登录后才能回复`);
+  openCommentBox({ mode: 'reply', parentId: id, hint: T`回复 @${nameOf(c.author_id)}` });
 }
 
 function editComment(id) {
@@ -3222,15 +3324,19 @@ function cancelComment() {
   renderComments();
 }
 
+// 正在回复 / 改的那条被作者删了：收起输入框，说一声
+function draftGone() {
+  commentDraft = null;
+  stopDraftWatch();
+  toast(T`评论已消失`, true);
+}
+
 // 回复 / 改的那条还在不在：拿到新的留言以后看一眼；写回复的时候每 8 秒也问一次数据库
 function checkDraftTarget() {
   const d = commentDraft;
   if (!d || d.mode === 'new') return;
   const target = d.mode === 'reply' ? d.parentId : d.id;
-  if (state.comments.some((c) => c.id === target)) return;
-  commentDraft = null;
-  stopDraftWatch();
-  toast('评论已消失', true);
+  if (!state.comments.some((c) => c.id === target)) draftGone();
 }
 
 let draftWatch = 0;
@@ -3243,12 +3349,7 @@ function startDraftWatch() {
     const target = d.mode === 'reply' ? d.parentId : d.id;
     const { data, error } = await sb.from('comments').select('id').eq('id', target);
     if (error || commentDraft !== d) return;
-    if (!data.length) {
-      commentDraft = null;
-      stopDraftWatch();
-      toast('评论已消失', true);
-      refreshComments();
-    }
+    if (!data.length) { draftGone(); refreshComments(); }
   }, 8000);
 }
 
@@ -3262,7 +3363,7 @@ async function submitComment(e) {
   const d = commentDraft;
   if (!d) return;
   const body = $('#commentForm').elements.body.value.trim();
-  if (!body) { toast('先写点什么', true); return; }
+  if (!body) { toast(T`先写点什么`, true); return; }
   await busy($('#commentSubmit'), async () => {
     let rows;
     try {
@@ -3275,10 +3376,8 @@ async function submitComment(e) {
         rows = await must(sb.from('comments').insert(row).select());
       }
     } catch (err) {
-      if (errMsg(err) === '评论已消失') {
-        commentDraft = null;
-        stopDraftWatch();
-        toast('评论已消失', true);
+      if (errMsg(err) === T`评论已消失`) {
+        draftGone();
         await refreshComments();
         return;
       }
@@ -3286,7 +3385,7 @@ async function submitComment(e) {
     }
     commentDraft = null;
     stopDraftWatch();
-    toast(d.mode === 'edit' ? '改好了' : d.mode === 'reply' ? '回复好了' : '锐评成功');
+    toast(d.mode === 'edit' ? T`改好了` : d.mode === 'reply' ? T`回复好了` : T`锐评成功`);
     await refreshComments();
     // 刚写好 / 改好的那条浮上来
     const id = rows?.[0]?.id;
@@ -3296,12 +3395,12 @@ async function submitComment(e) {
 
 async function deleteComment(btn) {
   const n = descendantsOf(btn.dataset.id, state.comments).length;
-  if (!confirm(n ? `删除你的这条评论？\n\n回复它的 ${n} 条留言也会一起删掉，不能恢复。` : '删除你的这条评论？')) return;
+  if (!confirm(n ? T`删除你的这条评论？\n\n回复它的 ${n} 条留言也会一起删掉，不能恢复。` : T`删除你的这条评论？`)) return;
   await busy(btn, async () => {
     await must(sb.from('comments').delete().eq('id', btn.dataset.id));
     commentDraft = null;
     stopDraftWatch();
-    toast('已删除');
+    toast(T`已删除`);
     await refreshComments();
   });
 }
@@ -3309,12 +3408,12 @@ async function deleteComment(btn) {
 /* ---------- 删除 / 放回待评 ---------- */
 async function deleteRestaurant(btn) {
   const r = byId(detailId);
-  if (!r || !confirm(`删除「${r.name}」？图片和别人的投票也会一起删掉，不能恢复。`)) return;
+  if (!r || !confirm(T`删除「${r.name}」？图片和别人的投票也会一起删掉，不能恢复。`)) return;
   await busy(btn, async () => {
     await must(sb.from('restaurants').delete().eq('id', r.id));
     closeSheet($('#detailDialog'));
     dropRow(r.id);
-    toast('已删除');
+    toast(T`已删除`);
     renderAll();
     removePhotoFiles(r.photos || []);
   });
@@ -3326,7 +3425,7 @@ async function unrank(btn) {
   await busy(btn, async () => {
     await must(sb.rpc('save_ranking', { items: [{ id: r.id, level: null }] }));
     closeSheet($('#detailDialog'));
-    toast(`「${r.name}」放回待评区了`);
+    toast(T`「${r.name}」放回待评区了`);
     await refreshRestaurants();
   });
 }
@@ -3401,18 +3500,19 @@ function bindEvents() {
     const act = b.dataset.act;
     if (act === 'home') {
       // 在看别人的榜单时，「主页」就是回到自己的；访客回到网站默认的那份
-      if (viewingOther() || (!state.me && (linkUser() || linkBoard()))) goMine();
+      if (viewingOther() || (!state.me && hasLink())) goMine();
       else { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
     else if (act === 'mine') goMine();
     else if (act === 'add') openEditor();
     else if (act === 'settings') openSettings();
+    else if (act === 'lang') setLang(b.dataset.lang);
+    else if (act === 'login') openAuth('login');
     else if (act === 'edit') { const r = byId(detailId); closeSheet($('#detailDialog')); openEditor(r); }
     else if (act === 'unrank') unrank(b);
     else if (act === 'delete') deleteRestaurant(b);
-    else if (act === 'logout') { closeAllSheets(); sb.auth.signOut().then(() => toast('已退出')); }
+    else if (act === 'logout') { closeAllSheets(); sb.auth.signOut().then(() => toast(T`已退出`)); }
     else if (act === 'unbind') unbind(b);
-    else if (act === 'export') exportBackup();
     else if (act === 'copylink') copyLink();
     else if (act === 'password') openPassword();
     else if (act === 'avatar') $('#avatarInput').click();
@@ -3424,11 +3524,11 @@ function bindEvents() {
     else if (act === 'set-back') setSettingsView('main');
     else if (act === 'set-photos') { setSettingsView('photos'); if (!shrinkJob) scanBigPhotos(); }
     else if (act === 'shrink-start') runShrink();
-    else if (act === 'shrink-stop') { if (shrinkJob) shrinkJob.stop = true; b.disabled = true; b.textContent = '这张压完就停'; }
+    else if (act === 'shrink-stop') { if (shrinkJob) shrinkJob.stop = true; b.disabled = true; b.textContent = T`这张压完就停`; }
     else if (act === 'set-backup') { setSettingsView('backup'); if (!backupJob) scanBackup(); }
     else if (act === 'backup-json') exportBackup();
     else if (act === 'backup-zip') runBackupZip();
-    else if (act === 'backup-stop') { if (backupJob) backupJob.stop = true; b.disabled = true; b.textContent = '正在停下…'; }
+    else if (act === 'backup-stop') { if (backupJob) backupJob.stop = true; b.disabled = true; b.textContent = T`正在停下…`; }
     else if (act === 'list-rename') startListRename(b.dataset.id);
     else if (act === 'list-rename-cancel') { listEditing = null; renderSettings(); }
     else if (act === 'list-delete') deleteList(b);
@@ -3579,7 +3679,7 @@ function bindEvents() {
 
   // 回到页面时，如果超过 30 秒没刷新，就拿一次最新数据（另一个人可能刚改过）
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || !sb || editing || drag || photoDrag) return;
+    if (document.visibilityState !== 'visible' || !state.loaded || editing || drag || photoDrag) return; // 第一次还没加载完的不算
     if ($$('dialog[open]').length) return;
     if (Date.now() - state.loadedAt > 30000) loadAll();
   });

@@ -118,7 +118,7 @@ textarea { resize: none; display: block; }
   display: grid; grid-template-columns: auto auto; align-items: center; column-gap: 2px;
   background: none; padding: 2px 4px 2px 0; text-align: left;
 }
-.title-btn .logo { font-size: 24px; line-height: 1.15; }
+.title-btn .logo { font-size: 24px; line-height: 1.15; white-space: nowrap; }
 .title-btn .caret { width: 16px; height: 16px; color: var(--muted); transition: transform .25s var(--ease-out); }
 .title-btn[aria-expanded="true"] .caret { transform: rotate(180deg); }
 .list-name {
@@ -241,6 +241,7 @@ textarea { resize: none; display: block; }
   color: var(--lv-text); pointer-events: none;
   font-weight: 800; font-size: 17px; text-align: center; line-height: 1.15; word-break: keep-all;
 }
+html[lang="en"] .tier-name { font-size: 14px; } /* 英文名字长一些 */
 .track {
   flex: 1; min-width: 0;
   display: flex; gap: 6px; padding: 6px; align-items: center;
@@ -549,8 +550,6 @@ dialog.viewer[open].closing { animation: fade-out .2s ease-in forwards; }
 .acct-link-main { flex: 1; min-width: 0; }
 .acct-link .url { margin-top: 2px; font-size: 13px; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
 .acct-link button { flex: none; }
-.acct-actions { display: flex; gap: 8px; }
-.acct-actions button { flex: 1; padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 .acct-foot { margin-top: 20px; text-align: center; font-size: 13px; color: var(--muted); }
 
 /* 设置：一组一组的行（像手机的设置），子页面左上角「‹ 设置」返回 */
@@ -577,12 +576,19 @@ button.set-row:active { background: var(--chip); filter: none; }
 .set-val + .chev { margin-left: 0; }
 .set-row.static .set-name { flex: 1; max-width: none; }
 .set-row.static .set-val { flex: none; }
+.set-row .seg { flex: none; }
+.set-row .seg button { padding: 6px 14px; font-size: 14px; }
 .danger-row { color: var(--danger); justify-content: center; }
 .danger-row .set-name { max-width: none; }
 .set-edit input, .set-add input { flex: 1; min-width: 0; padding: 7px 10px; }
 .set-add { display: flex; gap: 8px; margin-top: 10px; }
 .set-note { margin: 12px 4px 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .set-note.err { color: var(--danger); }
+/* 第一次打开：选语言 */
+#langDialog > div { padding-top: 22px; text-align: center; }
+#langTitle { margin-bottom: 18px; font-size: 18px; outline: none; }
+#langTitle span { display: block; margin-top: 2px; font-size: 14px; font-weight: 400; color: var(--muted); }
+#langDialog .block { margin-top: 10px; }
 /* 压缩以前的大图 */
 .shrink-sum { margin: 16px 4px 12px; font-size: 15px; color: var(--muted); }
 .shrink-sum b { color: var(--text); font-size: 18px; }
@@ -727,6 +733,7 @@ body.editing .toast { bottom: calc(var(--tile) + 70px + var(--safe-b)); }
   .tier.empty { min-height: 52px; }
   .tier-label { font-size: 20px; }
   .tier-name { font-size: 22px; }
+  html[lang="en"] .tier-name { font-size: 19px; }
   .track { flex-wrap: wrap; overflow: visible; gap: 8px; padding: 8px; }
   .pool .track { min-height: calc(var(--tile) + 16px); }
   .chip .nm { font-size: 12px; }

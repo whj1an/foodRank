@@ -4,7 +4,7 @@
 
 A tier list of the restaurants we've eaten at, though it works for bubble tea, movies or anything else too. Everyone can keep as many lists as they like (Ottawa and Toronto to start with), and two people can bind their accounts to share them. Friends can look at each other's lists, vote and comment, and there's also "世间万物" (Everything Under the Sun), a list only invited members can open.
 
-The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chinese internet slang for a tier list, from "夯" (hāng, absolutely top) down to "拉完了" (lā wán le, total flop).
+The interface comes in Chinese and English; you choose on your first visit. This page uses the Chinese labels, with English in brackets. "从夯到拉" (from "夯" to "拉") is Chinese internet slang for a tier list, from "夯" (hāng, absolutely top) down to "拉完了" (lā wán le, total flop).
 
 - **Front end**: plain HTML / CSS / JavaScript. Nothing to install or build. Designed for phone browsers first.
 - **Back end**: [Supabase](https://supabase.com) (database + sign-in + photo storage; the free tier is plenty)
@@ -17,6 +17,7 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 | `index.html` | Page structure |
 | `style.css` | Styles (colors are variables at the top of the file; the ten rating colors are `.lv-1` to `.lv-10`) |
 | `app.js` | All the logic |
+| `lang-en.js` | English text for the interface |
 | `config.js` | Your Supabase URL and public key go here, plus whose list visitors see |
 | `supabase/schema.sql` | Database tables, access rules and the photo bucket; run it once in Supabase |
 | `supabase/upgrade-from-v1.sql` | Only for upgrading from the first version (从夯到拉) |
@@ -38,12 +39,20 @@ The site's interface is in Chinese. "从夯到拉" (from "夯" to "拉") is Chin
 - **Friends' lists**: the "好友" (Friends) dropdown next to the search box shows everyone's board (two bound users count as one). Pick one to look at it; you can't change it. On someone else's board, the top of the page says "xxx 的榜单" (xxx's list; your own board doesn't show this). Tap the avatar next to it to see that person's stats: how many items they've added and ranked. "回到我的" (Back to mine) or "主页" (Home) in the bottom bar takes you back, and the browser's Back button also returns to the previous board. Visitors who aren't signed in get the dropdown too, still view-only; for them "主页" (Home) goes back to the site's default board (`homeUser`'s).
 - **Comments ("锐评锐评")**: the bottom of the page is a comment section that anyone can read. On someone else's board, tap "锐评锐评" to write a comment (plain text, up to 120 characters), as many as you like. Every comment has "回复" (Reply), and replies can be replied to as well. You can't leave a comment on your own board, but you can reply to what others leave there. You can "编辑" (edit) or "删除" (delete) your own; edited ones get an italic "（已编辑）" (edited). Deleting a comment also deletes the replies to it, and you're told how many before it happens; other comments are untouched. If the comment you're replying to is deleted by its author, you're told "评论已消失" (the comment is gone). You can't delete what others leave on your board. Tap a commenter's avatar or name to go to their board.
 - **世间万物**: a list that only invited members can see and edit; members find it in the "好友" (Friends) dropdown.
-- **Settings**: "设置" on the right of the bottom bar on a phone, or the gear at the top right on a computer. It has edit lists (rename, delete, add), manage comments, shrink old photos, change password, export backup, unbind and sign out:
+- **Settings**: "设置" on the right of the bottom bar on a phone, or the gear at the top right on a computer. Anyone can open it to change the language; once you're signed in it also has edit lists (rename, delete, add), manage comments, shrink old photos, change password, export backup, unbind and sign out:
   - **Edit lists**: deleting a list also deletes the items in it, their photos and other people's votes, and can't be undone; anyone bound to you loses that list too. You have to keep at least one.
   - **Manage comments**: shows every comment and reply you've written, which board it's on, and whether anyone replied. Edit or delete them one at a time, or tick several (or "全选", select all) and delete them together. "去看看" (Go see) jumps to that comment on its board.
   - **Shrink old photos** ("压缩以前的大图"): photos uploaded before this change are originals of several MB each, so they're slow to open and swipe. Tap "开始压缩" (Start) and the big ones on your own board are shrunk one at a time to 2048 px on the long side (a few hundred KB each), replacing the originals; thumbnails stay as they are. The originals are downloaded first, so Wi-Fi is a good idea. Friends shrink the photos on their own boards by signing in themselves. Shrinking deletes the originals; to keep them, first use "导出备份" (Export backup) to package them with your data.
   - **Export backup** ("导出备份"): export just the data (a small JSON file; photos are saved as links), or package everything with the photos into one ZIP (every photo's file, in folders by "图片 / list / item", plus backup.json). With many photos the ZIP gets large, so export it on a computer, ideally on Wi-Fi.
 - **On a computer** (window 960px wide or more): the same site switches to a desktop layout. The list is wider and its rows wrap onto new lines instead of scrolling sideways. There's no bottom bar: the add button is the round "+" at the bottom right, and Settings and your account are at the top right. Clicking an item opens its details in the middle of the page, with ‹ › buttons (or the arrow keys) for photos; click a photo to see it full screen; Esc closes it. Adding, deleting and ranking (drag with the mouse) work exactly as on the phone.
+
+### Languages
+
+- On the first visit you choose 中文 or English, and each browser remembers its own choice. Change it later at the top of "设置" (Settings), signed in or not.
+- To have a friend's first visit open in English without being asked, add `lang=en` to the address, e.g. `https://your-site/?u=username&lang=en` (`lang=zh` for Chinese). Anyone who has already chosen a language keeps their own choice.
+- Only the interface is translated. Item names, notes, comments and list names stay as they were written.
+- In English the site is called "Hot Takes", and the six tiers are GOAT, Elite, Solid, NPC, Trash and Rock Bottom. To change any wording, edit the right-hand side in `lang-en.js`.
+- Interface text in `app.js` is written as ``T`中文` ``, and `lang-en.js` looks up the English by that exact Chinese text. If you change the Chinese, change it in `lang-en.js` too. Anything without a translation shows in Chinese, with a reminder in the browser console.
 
 ### Rating styles
 
@@ -129,7 +138,7 @@ Open <http://localhost:5173>. It uses the same Supabase database as the live sit
 
 From then on, every `git push` updates the site automatically.
 
-> **After changing `style.css` or `app.js`**: bump the number after `?v=` in `index.html` (e.g. `style.css?v=14` → `?v=15`), otherwise phone browsers may keep using the old cached copy.
+> **After changing `style.css`, `app.js` or `lang-en.js`**: bump the version after `?v=` in `index.html` (all 4 places), otherwise phone browsers may keep using the old cached copy. Regular updates only bump the decimal part (`1.0` → `1.1` → … → `1.9` → `1.10`); `2.0` is reserved for a major update.
 
 > **When a change also needs new SQL**: run the SQL in Supabase first, then push the code. The new page doesn't work against the old database (it tells you which SQL file to run).
 
