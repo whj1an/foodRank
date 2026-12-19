@@ -232,7 +232,7 @@ textarea { resize: none; display: block; }
   content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger);
 }
 .has-news .tabbar [data-act="settings"]::after { right: calc(50% - 16px); }
-.fm-who .lock, .owner-lock svg { width: 14px; height: 14px; flex: none; color: var(--muted); }
+.fm-who .lock, .home-name .lock, .owner-lock svg { width: 14px; height: 14px; flex: none; color: var(--muted); }
 .owner-lock { display: inline-flex; vertical-align: -1px; margin-left: 6px; }
 
 /* 排行榜：左边一列等级，右边 10 行。用 grid 摆，每一行占两个「半行」，
@@ -255,7 +255,7 @@ textarea { resize: none; display: block; }
 .home-card .fm-avas .ava + .ava { margin-left: -6px; box-shadow: 0 0 0 2px var(--chip); }
 .home-text { display: grid; flex: 1; min-width: 0; }
 .home-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
-.home-name > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-name .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-card .chev { flex: none; width: 14px; height: 14px; color: var(--muted); }
 .tier {
   grid-column: 2; display: flex; min-width: 0;

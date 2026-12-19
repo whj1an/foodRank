@@ -17,7 +17,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js / lang-en.js 以后，把下面 4 处 ?v= 后面的版本号一起改掉，浏览器就不会用旧缓存。
        平时的更新只加小数位：1.0 → 1.1 → … → 1.9 → 1.10；有大更新才升到 2.0 -->
-  <link rel="stylesheet" href="style.css?v=2.0">
+  <link rel="stylesheet" href="style.css?v=2.1">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -280,7 +280,7 @@
   <!-- 提示条：popover 让它显示在打开着的弹窗上面 -->
   <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 
-  <script src="config.js?v=2.0"></script>
+  <script src="config.js?v=2.1"></script>
   <!-- 趁 supabase.js 还在下载，先和数据库建立连接，第一次打开快一点 -->
   <script>
     if (window.FOODRANK_CONFIG?.supabaseUrl) {
@@ -290,7 +290,7 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="lang-en.js?v=2.0"></script>
-  <script src="app.js?v=2.0"></script>
+  <script src="lang-en.js?v=2.1"></script>
+  <script src="app.js?v=2.1"></script>
 </body>
 </html>

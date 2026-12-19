@@ -421,10 +421,11 @@ const myInvites = () => state.invites.filter((i) => i.user_id === state.me?.id).
 // 自己在的组（「组」下拉框、设置里）：当组长的在前，当组员的在后；同一种的先建的在前
 const myBoards = () => state.boards.filter((b) => isMemberOf(b.id))
   .sort((x, y) => isLeader(y.id) - isLeader(x.id) || byCreated(x, y));
-// 一个好友在的所有开放组：自己也加入了的在前面；加入了的和没加入的里面，都是 TA 当组长的在前、当组员的在后；同一种的按名字的首字母
-function openGroupsOf(userId) {
+// 一个好友在的、我看得到的组：TA 的所有开放组，和我们两个都在的封闭组。只给好友用（不是好友，看不到 TA 的主页，也不在好友列表里）。
+// 自己也加入了的在前面；加入了的和没加入的里面，都是 TA 当组长的在前、当组员的在后；同一种的按名字的首字母
+function groupsOf(userId) {
   const rank = (b) => (isMemberOf(b.id) ? 0 : 2) + (b.leader_id === userId ? 0 : 1);
-  return state.boards.filter((b) => !b.closed && canSee(b.id) && state.members.some((m) => m.board_id === b.id && m.user_id === userId))
+  return state.boards.filter((b) => canSee(b.id) && state.members.some((m) => m.board_id === b.id && m.user_id === userId))
     .sort((x, y) => rank(x) - rank(y) || byText(x.name, y.name) || byCreated(x, y));
 }
 // 有好友在里面、自己不在的开放组（好友是组长或组员都算；被邀请但还没进的组也能看到名字，不算在里面）
@@ -871,7 +872,7 @@ const searchQuery = () => (editing ? '' : $('#search').value.trim().toLowerCase(
 // 我当组长的组，名字前面加一颗星
 const starHtml = (b) => (isLeader(b.id) ? `<span class="star" role="img" aria-label="${T`我的组`}" title="${T`我的组`}">${STAR_ICON}</span>` : '');
 
-// 主页上没有自己建的开放组：中文随机说一句。每去看一次换一句，停在这一页的时候不变
+// 主页上没有 TA 自己建的组：中文随机说一句。每去看一次换一句，停在这一页的时候不变
 const MORSE = '_. ___ _ .... .. _. __.'; // Nothing 的摩斯电码
 const NOTHING_HERE = ['来也空空去也空空', '这个人很懒，也许', MORSE, '你被拉黑了（骗你的', '这貌似啥也没有', '就这样吧', '这曾经也许有点什么'];
 let nothingHere = { visit: null, text: '' };
@@ -881,21 +882,21 @@ function nothingText() {
   return nothingHere.text;
 }
 
-/* ---------- 主页：一个人的所有开放组（自己的、好友的都是这一页） ----------
+/* ---------- 主页：自己的是所有的组；好友的是 TA 的开放组和我们都在的封闭组。封闭的组后面有把锁 ----------
    先是 TA 创建的（当组长的），然后是加入的；同一种的先建的在前。没创建过的，上面放大显示一句话 */
 function homeHtml(userId) {
   const led = (b) => b.leader_id === userId;
   const mine = userId === state.me?.id;
-  const groups = openGroupsOf(userId).sort(byCreated);
+  const groups = (mine ? myBoards() : groupsOf(userId)).sort(byCreated);
   // 在别人的主页上：我当组长的有颗星，我也在的写「已加入」
   const card = (b) => `<button type="button" class="home-card" data-go-board="${esc(b.id)}">
       <span class="fm-avas">${membersOf(b.id).slice(0, 3).map((p) => avatarHtml(p)).join('')}</span>
-      <span class="home-text"><span class="home-name">${mine ? '' : starHtml(b)}<span>${esc(b.name)}</span></span>
+      <span class="home-text"><span class="home-name">${mine ? '' : starHtml(b)}<span class="nm">${esc(b.name)}</span>${b.closed ? LOCK_ICON : ''}</span>
         <span class="muted small">${!mine && isMemberOf(b.id) ? `${T`已加入`} · ` : ''}${led(b) ? T`组长` : T`组员`} · ${T`${membersOf(b.id).length} 人`}</span></span>${CHEVRON}</button>`;
   const part = (title, list) => (list.length ? `<h3 class="home-head">${title}</h3><div class="home-list">${list.map(card).join('')}</div>` : '');
   const text = groups.some(led) ? '' : nothingText();
   // 自己一个组都没有：告诉 TA 怎么开始
-  const start = mine && !myBoards().length ? `<p class="empty-note">${T`你还没有组。榜单都放在组里：自己建一个（可以只有你一个人），或者等好友邀请你`}</p>
+  const start = mine && !groups.length ? `<p class="empty-note">${T`你还没有组。榜单都放在组里：自己建一个（可以只有你一个人），或者等好友邀请你`}</p>
       <div class="note-btns"><button type="button" class="primary" data-act="group-new">${T`创建组`}</button><button type="button" class="ghost" data-act="friends">${T`加好友`}</button></div>` : '';
   return `<div class="board-note">${text ? `<p class="nothing${text === MORSE ? ' morse' : ''}">${esc(text)}</p>` : ''}`
     + `${part(T`创建的组`, groups.filter(led))}${part(T`加入的组`, groups.filter((b) => !led(b)))}${start}</div>`;
@@ -2709,10 +2710,10 @@ function showAddErr(text) {
   box.hidden = !text;
 }
 
-// 一个好友：点头像和名字去 TA 的主页，点「N 个组」展开 TA 的开放组，三个点里是备注和删除
+// 一个好友：点头像和名字去 TA 的主页，点「N 个组」展开 TA 的组，三个点里是备注和删除
 function friendHtml(p) {
   const open = openFriend === p.id;
-  const theirs = openGroupsOf(p.id);
+  const theirs = groupsOf(p.id);
   const name = esc(displayName(p));
   const count = T`${theirs.length} 个组`;
   const row = `<div class="set-row static"><button type="button" class="who-btn" data-go-user="${esc(p.id)}" title="${T`去看 ${name} 的主页`}">${personHtml(p)}</button>`
@@ -2725,7 +2726,7 @@ function friendHtml(p) {
       </form>` : '';
   if (!open) return row + form;
   const groups = theirs.map((b) => `<button type="button" class="set-row" data-go-board="${esc(b.id)}">
-        ${starHtml(b)}<span class="set-name">${esc(b.name)}</span>
+        ${starHtml(b)}<span class="set-name">${esc(b.name)}</span>${b.closed ? LOCK_ICON : ''}
         <span class="set-val">${isMemberOf(b.id) ? `${T`已加入`} · ` : ''}${b.leader_id === p.id ? T`组长` : T`组员`} · ${T`${membersOf(b.id).length} 人`}</span>${CHEVRON}</button>`);
   return `${row}${form}<div class="fr-groups">${groups.join('') || `<p class="fr-none">${T`空`}</p>`}</div>`;
 }
