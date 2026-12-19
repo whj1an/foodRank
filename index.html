@@ -17,7 +17,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js / lang-en.js 以后，把下面 4 处 ?v= 后面的版本号一起改掉，浏览器就不会用旧缓存。
        平时的更新只加小数位：1.0 → 1.1 → … → 1.9 → 1.10；有大更新才升到 2.0 -->
-  <link rel="stylesheet" href="style.css?v=1.2">
+  <link rel="stylesheet" href="style.css?v=2.0">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -45,7 +45,7 @@
       </div>
     </header>
 
-    <!-- 搜索 + 好友下拉框（所有人的榜单，点一下去看，只能看） -->
+    <!-- 搜索 + 组下拉框（自己在的组、有好友在里面的开放组）+ 好友按钮（打开「设置 → 好友」） -->
     <div class="searchrow">
       <label class="search">
         <input id="search" type="search" placeholder="搜索名字或细节" aria-label="搜索" enterkeyhint="search">
@@ -55,19 +55,21 @@
       </label>
       <div class="friends" id="friendsWrap" hidden>
         <button type="button" id="friendsBtn" class="friends-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="friendsMenu">
-          好友
+          组
           <svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <div id="friendsMenu" class="menu friends-menu" role="menu" hidden></div>
       </div>
+      <button type="button" id="peopleBtn" class="friends-btn" data-act="friends" hidden>好友</button>
     </div>
 
     <main class="wrap">
-      <!-- 看的不是自己的榜单（访客、别人的链接、好友下拉框、世间万物）：顶上写「谁的榜单」；登录了的可以一键回到自己的 -->
+      <!-- 正在看哪个组：组员的头像、组名；右边可以回到自己的主页，自己的组还可以点「管理」 -->
       <div class="owner-bar view-only" id="ownerBar" hidden>
         <span class="owner-avas" id="ownerAvatars"></span>
-        <h2 class="owner-title"><span id="ownerName"></span><span id="ownerSuffix"> 的榜单</span><span class="owner-lock" id="ownerLock" title="封闭榜单：只有成员看得到" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span></h2>
-        <button type="button" class="link" data-act="mine" id="backMine">回到我的</button>
+        <div class="owner-text"><h2 class="owner-title"><span id="ownerName"></span><span class="owner-lock" id="ownerLock" title="封闭的组：只有组员看得到" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span></h2><p class="owner-people muted" id="ownerPeople"></p></div>
+        <button type="button" class="link" data-act="home" id="backMine">我的主页</button>
+        <button type="button" class="link" data-act="group" id="groupBtn">管理</button>
       </div>
 
       <!-- 排序列表上方：阅览模式是「样式切换 + 编辑」，编辑模式是「完成 + 提示 + 取消」 -->
@@ -95,7 +97,7 @@
       <p class="disclaimer view-only">纯主观榜单，请理性看待</p>
     </main>
 
-    <!-- 底部固定横栏：主页 / 添加 / 设置 -->
+    <!-- 底部固定横栏：主页 / 添加（在主页上是创建组）/ 设置 -->
     <nav class="tabbar" aria-label="导航">
       <button type="button" data-act="home">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V20h-5.5v-5.5h-5V20H4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
@@ -169,10 +171,29 @@
         <span class="field-title">名字 <small class="muted">最多 20 个字</small></span>
         <input name="name" maxlength="20" autocomplete="off" enterkeyhint="done" placeholder="比如 Montreal、奶茶、电影">
       </label>
-      <p class="muted small">新的榜单是空的，和你绑定的人也能看到、能一起排。以后可以在「设置 → 编辑榜单」里改名或删掉。</p>
+      <p class="muted small">新的榜单是空的，组员都能一起添加、排序。以后可以在「设置 → 我的组」里改名或删掉。</p>
       <p id="listMsg" class="small field-msg err" aria-live="polite"></p>
       <div class="sheet-foot">
         <button type="submit" class="primary block" id="listSubmit">建好了</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 创建组（主页上的加号） -->
+  <dialog id="groupDialog" class="sheet" aria-labelledby="groupTitle">
+    <form id="groupForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="groupTitle">创建组</h2>
+        <button type="button" class="icon-btn" data-close aria-label="关闭">×</button>
+      </div>
+      <label class="field">
+        <span class="field-title">组的名字 <small class="muted">最多 20 个字</small></span>
+        <input name="name" maxlength="20" autocomplete="off" enterkeyhint="done">
+      </label>
+      <p class="muted small">你是这个组的组长。新的组是开放的，建好以后点「管理」可以改成封闭、邀请好友。</p>
+      <p id="groupMsg" class="small field-msg err" aria-live="polite"></p>
+      <div class="sheet-foot">
+        <button type="submit" class="primary block" id="groupSubmit">创建</button>
       </div>
     </form>
   </dialog>
@@ -210,19 +231,19 @@
     </form>
   </dialog>
 
-  <!-- 账户（点右上角的自己）：头像、昵称、统计、我的链接 -->
+  <!-- 账户（点右上角的自己）：头像、昵称、统计、我的好友链接 -->
   <dialog id="accountDialog" class="sheet" aria-labelledby="accountName">
     <div id="accountBody"></div>
     <!-- 点头像换头像时用的选图片框 -->
     <input id="avatarInput" type="file" accept="image/*" hidden>
   </dialog>
 
-  <!-- 设置（右下角）：编辑榜单、管理评论、改密码、导出备份、解绑、退出登录 -->
+  <!-- 设置（右下角）：语言、好友、组、管理评论、改密码、导出备份、退出登录 -->
   <dialog id="settingsDialog" class="sheet" aria-labelledby="settingsTitle">
     <div id="settingsBody"></div>
   </dialog>
 
-  <!-- 别人的统计（点「xxx 的榜单」旁边的头像） -->
+  <!-- 组员的统计（点组名旁边的头像） -->
   <dialog id="profileDialog" class="sheet" aria-labelledby="profileName">
     <div id="profileBody"></div>
   </dialog>
@@ -259,7 +280,7 @@
   <!-- 提示条：popover 让它显示在打开着的弹窗上面 -->
   <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 
-  <script src="config.js?v=1.2"></script>
+  <script src="config.js?v=2.0"></script>
   <!-- 趁 supabase.js 还在下载，先和数据库建立连接，第一次打开快一点 -->
   <script>
     if (window.FOODRANK_CONFIG?.supabaseUrl) {
@@ -269,7 +290,7 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="lang-en.js?v=1.2"></script>
-  <script src="app.js?v=1.2"></script>
+  <script src="lang-en.js?v=2.0"></script>
+  <script src="app.js?v=2.0"></script>
 </body>
 </html>

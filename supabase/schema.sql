@@ -1,34 +1,18 @@
--- 锐评 · 数据库（第 3 版）
+-- 锐评 · 数据库（第 4 版：好友 + 组）
+--
 -- 新项目：在 Supabase SQL Editor 里把整份文件运行一次。
--- 已经在用的库：不要运行这份，运行还没运行过的 upgrade-*.sql（最新的是 upgrade-lists.sql）。
+-- 已经在用的库：不要运行这份，运行还没运行过的 upgrade-*.sql（最新的是 upgrade-groups.sql）。
 -- 从第 1 版（从夯到拉）升级：先运行 upgrade-from-v1.sql，再运行这份。
 -- 不要在已经有数据的库上重复运行这份文件。
 
 -- ---------- 表 ----------
 
--- 库（board）：一个人（或者绑定的两个人）的全部榜单。每个用户注册时自动有一个自己的库；
--- 绑定的两个人共用同一个库，所以一个人添加的东西另一个人也能看到、也能排。
--- 封闭的库（closed，比如「世间万物」）不属于任何人：只有被加进 board_members 的人能看到、能编辑，
--- 其他人在好友列表里看不到它，用网址也进不去。name 是封闭库的名字（普通的库没有名字，网页上显示主人的名字）。
-create table public.boards (
-  id         uuid primary key default gen_random_uuid(),
-  created_at timestamptz not null default now(),
-  closed     boolean not null default false,
-  name       text,
-  constraint boards_name_check check (
-    (not closed and name is null)
-    or (closed and name = btrim(name) and char_length(name) between 1 and 20 and name !~ '[[:cntrl:]]'))
-);
-create unique index boards_closed_name_key on public.boards (lower(name)) where closed;
-
--- 用户：用户名就是登录用的名字（小写英文字母和数字，3–20 位）
---   board_id = 自己的库（绑定的两个人是同一个）
+-- 用户：用户名就是登录用的名字（小写英文字母和数字，3–20 位），不能重复，加好友也是用它
 --   nickname = 昵称（网页上显示的名字，最多 20 个字；没填就显示用户名。登录还是用用户名）
 --   avatar   = 头像在 avatars 桶里的路径（用户 id/随机名.jpg）；没有就显示名字的第一个字
 create table public.profiles (
   id         uuid primary key references auth.users (id) on delete cascade,
   username   text not null unique check (username ~ '^[a-z0-9]{3,20}$'),
-  board_id   uuid not null references public.boards (id),
   created_at timestamptz not null default now(),
   nickname   text,
   avatar     text,
@@ -37,9 +21,22 @@ create table public.profiles (
   constraint profiles_avatar_check
     check (avatar is null or avatar ~ ('^' || id::text || '/[A-Za-z0-9_-]{1,64}\.(jpg|png|webp)$'))
 );
-create index profiles_board_id_idx on public.profiles (board_id);
 
--- 封闭库的成员。只能在 SQL Editor 里用 add_to_board / remove_from_board 加、删（见下面）
+-- 组（表名还叫 boards）：所有榜单都在组里。一个组 1–7 个人，每个人最多当 3 个组的组长，同一个组长的组不能重名
+--   leader_id   = 组长（在后台把这个用户删掉的话会变成空，组员和内容都还在，可以在 SQL Editor 里换一个组长）
+--   closed      = 封闭：只有组员能看；不封闭的，组里任何人的好友也能看
+create table public.boards (
+  id          uuid primary key default gen_random_uuid(),
+  created_at  timestamptz not null default now(),
+  closed      boolean not null default false,
+  name        text not null,
+  leader_id   uuid references public.profiles (id) on delete set null,
+  constraint boards_name_check
+    check (name = btrim(name) and char_length(name) between 1 and 20 and name !~ '[[:cntrl:]]')
+);
+create unique index boards_leader_name_key on public.boards (leader_id, lower(name));
+
+-- 组里的人（组长也在里面）
 create table public.board_members (
   board_id   uuid not null references public.boards (id) on delete cascade,
   user_id    uuid not null references public.profiles (id) on delete cascade,
@@ -48,16 +45,16 @@ create table public.board_members (
 );
 create index board_members_user_id_idx on public.board_members (user_id);
 
--- 榜单（list）：库里的一份排行，在网页左上角的下拉框里选。以前只有 Ottawa / Toronto 两个地区，
--- 现在可以随便加：别的城市、奶茶、电影……名字 1–20 个字，同一个库里不能重名（不分大小写）。
--- 新用户默认有 Ottawa、Toronto 两份；封闭库只有一份，名字和库一样。
+-- 榜单（list）：组里的一份排行，在网页左上角的下拉框里选。以前只有 Ottawa / Toronto 两个地区，
+-- 现在可以随便加：别的城市、奶茶、电影……名字 1–20 个字，同一个组里不能重名（不分大小写）。
+-- 新建组的时候里面先有一份空的。
 create table public.lists (
   id         uuid primary key default gen_random_uuid(),
   board_id   uuid not null references public.boards (id) on delete cascade,
   name       text not null constraint lists_name_check
                check (name = btrim(name) and char_length(name) between 1 and 20 and name !~ '[[:cntrl:]]'),
   created_at timestamptz not null default now(),
-  constraint lists_id_board_key unique (id, board_id) -- 给 restaurants 的外键用：标签和它的榜单一定在同一个库
+  constraint lists_id_board_key unique (id, board_id) -- 给 restaurants 的外键用：标签和它的榜单一定在同一个组
 );
 create unique index lists_board_name_key on public.lists (board_id, lower(name));
 
@@ -96,6 +93,8 @@ create table public.restaurants (
 );
 create index restaurants_board_id_idx on public.restaurants (board_id);
 create index restaurants_list_id_idx on public.restaurants (list_id);
+-- 删图片前要查还有没有标签在用
+create index restaurants_photos_idx on public.restaurants using gin (photos jsonb_path_ops);
 
 -- 投票：别人榜单上的标签，每人每个标签最多一票：赞同 1 或反对 -1（再点一次就收回）。
 -- 只能通过 vote() 投；谁投了什么只有自己看得到，别人只看到总分（restaurants.score）。
@@ -108,11 +107,11 @@ create table public.votes (
 );
 create index votes_user_id_idx on public.votes (user_id);
 
--- 留言（网页上的「锐评锐评」）：留在榜单（库）下面，每人可以留很多条，每条最多 120 个字。
---   parent_id  = 回复的是哪一条（null = 不是回复）。回复和原留言一定在同一份榜单；
+-- 留言（网页上的「锐评锐评」）：留在组下面，每人可以留很多条，每条最多 120 个字。
+--   parent_id  = 回复的是哪一条（null = 不是回复）。回复和原留言一定在同一个组；
 --                原留言删掉时，回复它的（还有回复的回复）一起删掉
 --   updated_at = 最后一次改内容的时间；比 created_at 晚就是改过（网页上显示「已编辑」）
--- 只有写的人能改、能删，榜单的主人删不了；自己的榜单不能留言，但可以回复别人的留言（见下面的权限）。
+-- 只有写的人能改、能删，组长删不了；自己的组不能留言，但可以回复别人的留言（见下面的权限）。
 create table public.comments (
   id         uuid primary key default gen_random_uuid(),
   board_id   uuid not null references public.boards (id) on delete cascade,
@@ -129,75 +128,183 @@ create index comments_board_id_idx on public.comments (board_id);
 create index comments_author_id_idx on public.comments (author_id);
 create index comments_parent_id_idx on public.comments (parent_id);
 
+-- 好友：两个人一行（id 小的放前面），所以一个人删了就是两边都删了
+create table public.friendships (
+  user_a     uuid not null references public.profiles (id) on delete cascade,
+  user_b     uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_a, user_b),
+  constraint friendships_order_check check (user_a < user_b)
+);
+create index friendships_user_b_idx on public.friendships (user_b);
+
+-- 给好友写的备注：只有写的人自己看得到，网页上用它代替好友的名字
+create table public.friend_remarks (
+  user_id   uuid not null references public.profiles (id) on delete cascade,
+  friend_id uuid not null references public.profiles (id) on delete cascade,
+  remark    text not null,
+  primary key (user_id, friend_id),
+  constraint friend_remarks_remark_check
+    check (remark = btrim(remark) and char_length(remark) between 1 and 20 and remark !~ '[[:cntrl:]]')
+);
+create index friend_remarks_friend_id_idx on public.friend_remarks (friend_id);
+
+-- 还没答应的好友申请
+create table public.friend_requests (
+  from_user  uuid not null references public.profiles (id) on delete cascade,
+  to_user    uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (from_user, to_user),
+  constraint friend_requests_self_check check (from_user <> to_user)
+);
+create index friend_requests_to_user_idx on public.friend_requests (to_user);
+
+-- 还没答应的进组邀请
+create table public.group_invites (
+  board_id   uuid not null references public.boards (id) on delete cascade,
+  user_id    uuid not null references public.profiles (id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (board_id, user_id)
+);
+create index group_invites_user_id_idx on public.group_invites (user_id);
+
+-- 好友申请：true = 打开（别人能用用户名加 TA），false = 关闭（谁都搜不到、加不了 TA；TA 还是可以加别人）
+alter table public.profiles add column accept_requests boolean not null default true;
+
 -- ---------- 谁能看、谁能改 ----------
 
--- 当前登录的人自己的库
-create function public.my_board()
-returns uuid
+-- 自己在的组（组长和组员都算）
+create function public.my_boards()
+returns uuid[]
 language sql
 stable
 security definer set search_path = ''
 as $$
-  select board_id from public.profiles where id = auth.uid();
+  select coalesce(array_agg(board_id), '{}') from public.board_members where user_id = auth.uid();
 $$;
 
--- 能不能看这个库：普通的库谁都能看（包括没登录的访客）；封闭的库只有成员能看
+-- 自己的好友
+create function public.my_friends()
+returns uuid[]
+language sql
+stable
+security definer set search_path = ''
+as $$
+  select coalesce(array_agg(case when user_a = auth.uid() then user_b else user_a end), '{}')
+    from public.friendships
+   where auth.uid() in (user_a, user_b);
+$$;
+
+-- 看得到内容的组：自己在的，加上里面有自己好友的开放组（好友是组长或组员都算）。没登录的人什么都看不到
+create function public.visible_boards()
+returns uuid[]
+language sql
+stable
+security definer set search_path = ''
+as $$
+  select coalesce(array_agg(id), '{}')
+    from public.boards
+   where id = any (public.my_boards())
+      or (not closed and id in (select board_id from public.board_members
+                                 where user_id = any ((select public.my_friends())::uuid[])));
+$$;
+
 create function public.can_view(b uuid)
 returns boolean
 language sql
 stable
 security definer set search_path = ''
 as $$
-  select exists (
-    select 1 from public.boards x
-     where x.id = b
-       and (not x.closed
-            or exists (select 1 from public.board_members m where m.board_id = x.id and m.user_id = auth.uid())));
+  select coalesce(b = any (public.visible_boards()), false);
 $$;
 
--- 能不能改这个库里的东西：自己的库，或者自己是成员的封闭库
+-- 能不能往这个组里添加、排序：组长和组员
 create function public.can_edit(b uuid)
 returns boolean
 language sql
 stable
 security definer set search_path = ''
 as $$
-  select coalesce(b = public.my_board(), false)
-      or exists (select 1 from public.board_members m where m.board_id = b and m.user_id = auth.uid());
+  select coalesce(b = any (public.my_boards()), false);
 $$;
 
--- 图片的文件夹（名字就是库 id）能不能往里传、删：和 can_edit 一样，只是文件夹名是文字
+-- 是不是这个组的组长（改名、开放 / 封闭、榜单、成员都只有组长能管）
+create function public.is_leader(b uuid)
+returns boolean
+language sql
+stable
+security definer set search_path = ''
+as $$
+  select exists (select 1 from public.boards where id = b and leader_id = auth.uid());
+$$;
+
+-- 看得到名字和头像的人：自己、好友、有好友申请来往的，
+-- 还有看得到的组里的人（包括已经离组、但是留下了标签或留言的）
+create function public.visible_users()
+returns uuid[]
+language sql
+stable
+security definer set search_path = ''
+as $$
+  with b as materialized (select public.visible_boards() as ids)
+  select coalesce(array_agg(distinct u), '{}')
+    from (
+      select auth.uid() as u
+      union all select unnest(public.my_friends())
+      union all select to_user from public.friend_requests where from_user = auth.uid()
+      union all select from_user from public.friend_requests where to_user = auth.uid()
+      union all select m.user_id from public.board_members m, b where m.board_id = any (b.ids)
+      union all select r.created_by from public.restaurants r, b where r.board_id = any (b.ids)
+      union all select r.ranked_by from public.restaurants r, b where r.board_id = any (b.ids)
+      union all select c.author_id from public.comments c, b where c.board_id = any (b.ids)
+    ) x
+   where u is not null;
+$$;
+
+-- 图片的文件夹（名字就是组 id）能不能往里传、删：自己在的组才行
 create function public.can_edit_folder(f text)
 returns boolean
 language sql
 stable
 security definer set search_path = ''
 as $$
-  select coalesce(f = public.my_board()::text, false)
-      or exists (select 1 from public.board_members m where m.board_id::text = f and m.user_id = auth.uid());
+  select coalesce(f = any (public.my_boards()::text[]), false);
 $$;
 
--- ---------- 自动处理 ----------
+-- 还有没有标签在用这张图（包括自己看不到的组）：删图片文件之前先问一下
+create function public.photo_used(src text)
+returns boolean
+language sql
+stable
+security definer set search_path = ''
+as $$
+  select exists (
+    select 1 from public.restaurants
+     where photos @> jsonb_build_array(jsonb_build_object('src', photo_used.src)));
+$$;
 
--- 新用户注册时：建一个自己的库 + 一条 profile + 两份默认的榜单
--- 用户名重复或格式不对时这里会报错，整个注册会被取消
+-- ---------- 注册 ----------
+
+-- 用户名有没有人用了（注册时检查；没登录也能问，只回答有没有，不给别的资料）。
+-- 真正保证不重复的是 profiles.username 的 unique：两个人同时注册同一个名字，只有一个会成功
+create function public.username_taken(user_name text)
+returns boolean
+language sql
+stable
+security definer set search_path = ''
+as $$
+  select exists (select 1 from public.profiles where username = lower(btrim(user_name)));
+$$;
+
+-- 新用户注册时建一条 profile，一开始没有组。用户名重复或格式不对时这里会报错，整个注册会被取消
 create function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer set search_path = ''
 as $$
-declare
-  b uuid;
 begin
-  insert into public.boards default values returning id into b;
-  insert into public.profiles (id, username, board_id)
-  values (
-    new.id,
-    lower(split_part(new.email, '@', 1)),   -- 登录用的内部邮箱是「用户名@域名」
-    b
-  );
-  insert into public.lists (board_id, name, created_at)
-  values (b, 'Ottawa', now()), (b, 'Toronto', now() + interval '1 second');
+  insert into public.profiles (id, username)
+  values (new.id, lower(split_part(new.email, '@', 1)));   -- 登录用的内部邮箱是「用户名@域名」
   return new;
 end;
 $$;
@@ -206,11 +313,13 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- ---------- 自动处理 ----------
+
 -- 网页（authenticated）写标签时，谁添加、谁排序、什么时候排的、分数都由数据库来记，网页改不了：
---   新加的一律先进待评区；改等级时自动记下排序的人和时间（用数据库的时间，
---   所以两个人同时排同一个，以后点「完成」的那个为准）。
--- 只有名字、细节、图片、等级变了才更新 updated_at（投票改分数、绑定时搬家都不算）。
--- 数据库管理员（在 SQL Editor 里运行的函数，比如绑定 / 解绑）和投票不受这些限制。
+--   新加的一律先进待评区；改等级时自动记下排序的人和时间（用数据库的时间；
+--   几个人同时排同一个，先保存的算数，见 save_ranking）。
+-- 只有名字、细节、图片、等级变了才更新 updated_at（投票改分数不算）。
+-- 数据库管理员（SQL Editor，还有踢人这些函数）和投票不受这些限制。
 create function public.restaurants_guard()
 returns trigger
 language plpgsql
@@ -255,7 +364,7 @@ $$;
 create trigger restaurants_guard before insert or update on public.restaurants
   for each row execute function public.restaurants_guard();
 
--- 改留言时：内容变了才记下修改时间（网页上显示「已编辑」）；绑定时搬留言不算
+-- 改留言时：内容变了才记下修改时间（网页上显示「已编辑」）
 create function public.comments_touch()
 returns trigger
 language plpgsql
@@ -298,7 +407,252 @@ $$;
 create trigger votes_sync after insert or update or delete on public.votes
   for each row execute function public.votes_sync();
 
+-- ---------- 好友 ----------
+
+-- 用用户名发好友申请。对方关闭了好友申请的话，和没有这个用户名一样（除非对方先申请了你）。返回 sent = 发出去了，等对方同意；friends = 对方刚好也申请了你，直接成为好友
+create function public.send_friend_request(user_name text)
+returns text
+language plpgsql
+security definer set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+  other uuid;
+begin
+  if me is null then
+    raise exception '请先登录';
+  end if;
+  select id into other from public.profiles where username = lower(btrim(user_name));
+  if other is null then
+    raise exception '找不到这个用户名：可能打错了，或者对方关闭了好友申请';
+  end if;
+  if other = me then
+    raise exception '不能加自己为好友';
+  end if;
+  if exists (select 1 from public.friendships where user_a = least(me, other) and user_b = greatest(me, other)) then
+    raise exception '你们已经是好友了';
+  end if;
+  if exists (select 1 from public.friend_requests where from_user = other and to_user = me) then
+    perform public.answer_friend_request(other, true);
+    return 'friends';
+  end if;
+  if not (select accept_requests from public.profiles where id = other) then
+    raise exception '找不到这个用户名：可能打错了，或者对方关闭了好友申请';
+  end if;
+  if (select count(*) from public.friend_requests where from_user = me) >= 50 then
+    raise exception '等对方同意的申请太多了，先撤回几个';
+  end if;
+  insert into public.friend_requests (from_user, to_user) values (me, other) on conflict do nothing;
+  return 'sent';
+end;
+$$;
+
+-- 同意 / 拒绝别人发来的好友申请
+create function public.answer_friend_request(requester uuid, accept boolean)
+returns void
+language plpgsql
+security definer set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception '请先登录';
+  end if;
+  delete from public.friend_requests where from_user = requester and to_user = me;
+  if not found then
+    raise exception '这个申请已经不在了';
+  end if;
+  if accept then
+    delete from public.friend_requests where from_user = me and to_user = requester;
+    insert into public.friendships (user_a, user_b)
+    values (least(me, requester), greatest(me, requester)) on conflict do nothing;
+  end if;
+end;
+$$;
+
+-- 删除好友：一个人删了，两边都没有了。互相发的、还没答应的组邀请也一起取消。
+-- 删的人会退出对方当组长的组（和自己退出一样，添加的东西留在组里）；其他一起在的组不受影响
+create function public.remove_friend(other uuid)
+returns void
+language plpgsql
+security definer set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception '请先登录';
+  end if;
+  delete from public.friendships where user_a = least(me, other) and user_b = greatest(me, other);
+  delete from public.friend_remarks where (user_id = me and friend_id = other) or (user_id = other and friend_id = me);
+  delete from public.group_invites i
+   using public.boards b
+   where b.id = i.board_id
+     and ((b.leader_id = me and i.user_id = other) or (b.leader_id = other and i.user_id = me));
+  delete from public.board_members m
+   using public.boards b
+   where b.id = m.board_id and b.leader_id = other and m.user_id = me;
+end;
+$$;
+
+-- 给好友写备注；空的 = 清除备注
+create function public.set_remark(friend uuid, new_remark text)
+returns void
+language plpgsql
+security definer set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception '请先登录';
+  end if;
+  if not coalesce(friend = any (public.my_friends()), false) then
+    raise exception '只能给好友写备注';
+  end if;
+  if btrim(coalesce(new_remark, '')) = '' then
+    delete from public.friend_remarks where user_id = me and friend_id = friend;
+  else
+    insert into public.friend_remarks (user_id, friend_id, remark) values (me, friend, btrim(new_remark))
+    on conflict (user_id, friend_id) do update set remark = excluded.remark;
+  end if;
+end;
+$$;
+
+-- ---------- 组 ----------
+
+-- 新建一个组：自己是组长，里面先有一份空的榜单。每个人最多当 3 个组的组长
+create function public.create_group(group_name text, list_name text)
+returns uuid
+language plpgsql
+security definer set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+  b uuid;
+begin
+  if me is null then
+    raise exception '请先登录';
+  end if;
+  perform 1 from public.profiles where id = me for update; -- 同时点两次也不会超过 3 个
+  if (select count(*) from public.boards where leader_id = me) >= 3 then
+    raise exception '每个人最多只能当 3 个组的组长';
+  end if;
+  insert into public.boards (name, leader_id) values (btrim(group_name), me) returning id into b;
+  insert into public.board_members (board_id, user_id) values (b, me);
+  insert into public.lists (board_id, name) values (b, btrim(list_name));
+  return b;
+end;
+$$;
+
+-- 组长邀请好友进组（对方自己原来的组不变）
+create function public.invite_to_group(b uuid, invitee uuid)
+returns void
+language plpgsql
+security definer set search_path = ''
+as $$
+begin
+  if not public.is_leader(b) then
+    raise exception '只有组长能邀请';
+  end if;
+  if not coalesce(invitee = any (public.my_friends()), false) then
+    raise exception '只能邀请自己的好友';
+  end if;
+  if exists (select 1 from public.board_members where board_id = b and user_id = invitee) then
+    raise exception 'TA 已经在这个组里了';
+  end if;
+  if (select count(*) from public.board_members where board_id = b) >= 7 then
+    raise exception '这个组满了，最多 7 个人';
+  end if;
+  insert into public.group_invites (board_id, user_id) values (b, invitee) on conflict do nothing;
+end;
+$$;
+
+-- 同意 / 拒绝进组的邀请
+create function public.answer_group_invite(b uuid, accept boolean)
+returns void
+language plpgsql
+security definer set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception '请先登录';
+  end if;
+  perform 1 from public.boards where id = b for update; -- 几个人同时进组也不会超过 7 个
+  delete from public.group_invites where board_id = b and user_id = me;
+  if not found then
+    raise exception '这个邀请已经不在了';
+  end if;
+  if not accept then
+    return;
+  end if;
+  if (select count(*) from public.board_members where board_id = b) >= 7 then
+    raise exception '这个组满了，最多 7 个人';
+  end if;
+  insert into public.board_members (board_id, user_id) values (b, me) on conflict do nothing;
+
+  -- 以前给这个组投过的票，进组以后成了「给自己投票」，删掉
+  delete from public.votes v
+   using public.restaurants r
+   where v.restaurant_id = r.id and r.board_id = b
+     and v.user_id in (select user_id from public.board_members where board_id = b);
+end;
+$$;
+
+-- 组长把组员踢出去。keep = 保留 TA 添加的标签（网页上写「用户名（离组）」）；
+-- 不保留的话：TA 添加的删掉，TA 排过的别人的标签放回待评区。返回删掉的标签的图片，网页再去删文件
+create function public.kick_member(b uuid, member uuid, keep boolean)
+returns jsonb
+language plpgsql
+security definer set search_path = ''
+as $$
+declare
+  gone jsonb := '[]';
+begin
+  if not public.is_leader(b) then
+    raise exception '只有组长能踢人';
+  end if;
+  if member = auth.uid() then
+    raise exception '组长不能踢自己';
+  end if;
+  delete from public.board_members where board_id = b and user_id = member;
+  if not found then
+    raise exception 'TA 已经不在这个组里了';
+  end if;
+  if not keep then
+    with d as (
+      delete from public.restaurants where board_id = b and created_by = member returning photos
+    )
+    select coalesce(jsonb_agg(p), '[]') into gone from d, jsonb_array_elements(d.photos) p;
+    update public.restaurants set level = null, ranked_by = null, ranked_at = null
+     where board_id = b and ranked_by = member;
+  end if;
+  return gone;
+end;
+$$;
+
+-- 组员自己退出：添加的东西留在组里（网页上写「用户名（离组）」）。组长不能退出，只能解散
+create function public.leave_group(b uuid)
+returns void
+language plpgsql
+security definer set search_path = ''
+as $$
+begin
+  if public.is_leader(b) then
+    raise exception '组长不能退出，可以解散这个组';
+  end if;
+  delete from public.board_members where board_id = b and user_id = auth.uid();
+end;
+$$;
+
+-- ---------- 排序 ----------
+
 -- 点「完成」时一次保存所有刚排好的标签：items = [{ "id": "...", "level": 1–10 或 null }]
+-- 几个人同时在排：先保存的算数。只有还在待评区的才会被排上去，别人先排好的不会被盖掉。
+-- （level 是 null = 放回待评区，随时都可以。）返回真正保存了几个。
 -- 在一个事务里完成，所以同一批的排序时间完全相同（页面上同一批按添加时间从左往右排）
 create function public.save_ranking(items jsonb)
 returns integer
@@ -308,17 +662,22 @@ as $$
 declare
   n integer;
 begin
+  -- 先按固定的顺序锁住这些标签：两个人同时保存时一个等另一个，不会互相卡死
+  perform 1 from public.restaurants
+    where id in (select (i ->> 'id')::uuid from jsonb_array_elements(items) as i)
+    order by id for update;
   update public.restaurants r
      set level = (i ->> 'level')::smallint
     from jsonb_array_elements(items) as i
    where r.id = (i ->> 'id')::uuid
-     and public.can_edit(r.board_id);
+     and public.can_edit(r.board_id)
+     and (r.level is null or (i ->> 'level') is null);
   get diagnostics n = row_count;
   return n;
 end;
 $$;
 
--- 投票：v = 1 赞同、-1 反对、0 收回。只能给别人的榜单投（自己的、自己是成员的封闭库都不行）。
+-- 投票：v = 1 赞同、-1 反对、0 收回。只能给别人的组投（自己在的组不行）。
 -- 返回这个标签现在的总分
 create function public.vote(rid uuid, v integer)
 returns integer
@@ -354,159 +713,15 @@ begin
 end;
 $$;
 
--- 取消绑定：自己搬到一个新库，并且带走一份解绑前的完整排行（所有榜单、标签、别人投的票；对方的库原样保留）
-create function public.unbind()
-returns void
-language plpgsql
-security definer set search_path = ''
-as $$
-declare
-  me uuid := auth.uid();
-  old_board uuid;
-  new_board uuid;
-begin
-  if me is null then
-    raise exception '请先登录';
-  end if;
-  select board_id into old_board from public.profiles where id = me for update;
-  if (select count(*) from public.profiles where board_id = old_board) < 2 then
-    raise exception '你现在没有和任何人绑定';
-  end if;
-  insert into public.boards default values returning id into new_board;
-  -- 复制品的 id 用「原来的 id + 新库的 id」算出来，这样标签能对上复制过来的榜单，投票能对上复制过来的标签
-  insert into public.lists (id, board_id, name, created_at)
-  select md5(l.id::text || new_board::text)::uuid, new_board, l.name, l.created_at
-    from public.lists l
-   where l.board_id = old_board;
-  insert into public.restaurants
-    (id, board_id, list_id, name, details, photos, level, created_by, created_at, ranked_by, ranked_at, updated_at)
-  select md5(r.id::text || new_board::text)::uuid, new_board, md5(r.list_id::text || new_board::text)::uuid,
-         r.name, r.details, r.photos, r.level, r.created_by, r.created_at, r.ranked_by, r.ranked_at, r.updated_at
-    from public.restaurants r
-   where r.board_id = old_board;
-  insert into public.votes (restaurant_id, user_id, value, created_at)
-  select md5(v.restaurant_id::text || new_board::text)::uuid, v.user_id, v.value, v.created_at
-    from public.votes v
-    join public.restaurants r on r.id = v.restaurant_id
-   where r.board_id = old_board;
-  update public.profiles set board_id = new_board where id = me;
-end;
-$$;
-
--- 绑定两个人（只能在 SQL Editor 里运行，网页调用不了）：
---   select public.bind_users('第一个用户名', '第二个用户名');
--- 第二个人搬进第一个人的库，第二个人原来库里的东西也一起搬过去，以后两人共用一份。
--- 榜单：同名的（不分大小写，比如两边都有 Ottawa）合成一份，其他的整份搬过去。
--- 留言：两人以前给对方榜单留的言（不算回复），合并以后成了「自己评自己」，删掉（回复它们的也一起删）；
--- 其他留言都搬过来。投票：合并以后成了「给自己投票」的，删掉。
-create function public.bind_users(first_user text, second_user text)
-returns void
-language plpgsql
-security definer set search_path = ''
-as $$
-declare
-  a_board uuid;
-  b_board uuid;
-begin
-  select board_id into a_board from public.profiles where username = lower(first_user);
-  select board_id into b_board from public.profiles where username = lower(second_user);
-  if a_board is null then raise exception '找不到用户 %', first_user; end if;
-  if b_board is null then raise exception '找不到用户 %', second_user; end if;
-  if a_board = b_board then raise exception '% 和 % 已经绑定了', first_user, second_user; end if;
-  delete from public.comments
-   where parent_id is null
-     and ((board_id = a_board and author_id in (select id from public.profiles where board_id = b_board))
-       or (board_id = b_board and author_id in (select id from public.profiles where board_id = a_board)));
-  update public.comments set board_id = a_board where board_id = b_board;
-  update public.restaurants r
-     set board_id = a_board, list_id = la.id
-    from public.lists lb
-    join public.lists la on la.board_id = a_board and lower(la.name) = lower(lb.name)
-   where lb.board_id = b_board and r.list_id = lb.id;
-  delete from public.lists lb
-   using public.lists la
-   where lb.board_id = b_board and la.board_id = a_board and lower(la.name) = lower(lb.name);
-  update public.lists set board_id = a_board where board_id = b_board; -- 里面的标签跟着搬（外键 on update cascade）
-  update public.profiles set board_id = a_board where board_id = b_board;
-  delete from public.votes v
-   using public.restaurants r
-   where v.restaurant_id = r.id and r.board_id = a_board
-     and v.user_id in (select id from public.profiles where board_id = a_board);
-  delete from public.boards where id = b_board;
-end;
-$$;
-
--- 封闭榜单（只能在 SQL Editor 里运行）：
---   select public.create_board('世间万物');              -- 建一个（已经有同名的就什么都不做）
---   select public.add_to_board('世间万物', '用户名');        -- 加一个成员（加的是这个人，不是他绑定的人）
---   select public.remove_from_board('世间万物', '用户名');   -- 去掉一个成员（他写过的东西还在）
-create function public.create_board(board_name text)
-returns uuid
-language plpgsql
-security definer set search_path = ''
-as $$
-declare
-  b uuid;
-begin
-  select id into b from public.boards where closed and lower(name) = lower(btrim(board_name));
-  if b is null then
-    insert into public.boards (closed, name) values (true, btrim(board_name)) returning id into b;
-    insert into public.lists (board_id, name) values (b, btrim(board_name));
-  end if;
-  return b;
-end;
-$$;
-
-create function public.add_to_board(board_name text, user_name text)
-returns void
-language plpgsql
-security definer set search_path = ''
-as $$
-declare
-  b uuid;
-  u uuid;
-begin
-  select id into b from public.boards where closed and lower(name) = lower(btrim(board_name));
-  if b is null then raise exception '找不到封闭榜单 %（先运行 select public.create_board(''%'');）', board_name, board_name; end if;
-  select id into u from public.profiles where username = lower(btrim(user_name));
-  if u is null then raise exception '找不到用户 %', user_name; end if;
-  insert into public.board_members (board_id, user_id) values (b, u) on conflict do nothing;
-end;
-$$;
-
-create function public.remove_from_board(board_name text, user_name text)
-returns void
-language plpgsql
-security definer set search_path = ''
-as $$
-declare
-  b uuid;
-  u uuid;
-begin
-  select id into b from public.boards where closed and lower(name) = lower(btrim(board_name));
-  if b is null then raise exception '找不到封闭榜单 %', board_name; end if;
-  select id into u from public.profiles where username = lower(btrim(user_name));
-  if u is null then raise exception '找不到用户 %', user_name; end if;
-  delete from public.board_members where board_id = b and user_id = u;
-end;
-$$;
-
--- 已经注册过的账号（比如第 1 版里注册的）补一个库、profile 和默认的榜单；用户名不合规的会跳过
+-- 已经注册过的账号（比如第 1 版里注册的）补一条 profile；用户名不合规的会跳过
 do $$
 declare
   u record;
-  b uuid;
 begin
   for u in select id, email from auth.users
            where id not in (select id from public.profiles) order by created_at loop
     begin
-      insert into public.boards default values returning id into b;
-      insert into public.profiles (id, username, board_id)
-      values (u.id,
-              lower(split_part(u.email, '@', 1)),
-              b);
-      insert into public.lists (board_id, name, created_at)
-      values (b, 'Ottawa', now()), (b, 'Toronto', now() + interval '1 second');
+      insert into public.profiles (id, username) values (u.id, lower(split_part(u.email, '@', 1)));
     exception when others then
       raise notice '跳过 %：%', u.email, sqlerrm;
     end;
@@ -515,100 +730,147 @@ end;
 $$;
 
 -- ---------- 权限 ----------
--- 普通的库所有人（包括没登录的访客）都能看；封闭的库只有成员能看。
--- 登录的人只能改自己能编辑的库里的东西、自己的昵称和头像、自己写的留言。
+-- 没登录的人什么都看不到（只能问「这个用户名有没有人用了」）。
+-- 登录的人能看自己在的组，和有好友在里面的开放组；组员能添加、排序，组长还能管榜单、成员和组本身。
 
-alter table public.boards        enable row level security;
-alter table public.profiles      enable row level security;
-alter table public.board_members enable row level security;
-alter table public.lists         enable row level security;
-alter table public.restaurants   enable row level security;
-alter table public.votes         enable row level security;
-alter table public.comments      enable row level security;
+alter table public.boards          enable row level security;
+alter table public.profiles        enable row level security;
+alter table public.board_members   enable row level security;
+alter table public.lists           enable row level security;
+alter table public.restaurants     enable row level security;
+alter table public.votes           enable row level security;
+alter table public.comments        enable row level security;
+alter table public.friendships     enable row level security;
+alter table public.friend_requests enable row level security;
+alter table public.friend_remarks  enable row level security;
+alter table public.group_invites   enable row level security;
 
 -- 表权限（grant）：决定网页能不能碰这张表（和哪几列）；RLS 再决定能碰哪几行。
 -- 有些 Supabase 项目不会自动给新表开权限，所以这里明确写出来，先全部收回再按需给。
-revoke all on public.boards, public.profiles, public.board_members, public.lists,
-  public.restaurants, public.votes, public.comments from anon, authenticated;
+revoke all on public.boards, public.profiles, public.board_members, public.lists, public.restaurants,
+  public.votes, public.comments, public.friendships, public.friend_requests, public.friend_remarks,
+  public.group_invites
+  from anon, authenticated;
 grant usage on schema public to anon, authenticated;
-grant select on public.boards, public.profiles, public.board_members, public.lists,
-  public.restaurants, public.comments to anon, authenticated;
-grant select on public.votes to authenticated;
+grant select on public.boards, public.profiles, public.board_members, public.lists, public.restaurants,
+  public.votes, public.comments, public.friendships, public.friend_requests, public.friend_remarks,
+  public.group_invites
+  to authenticated;
 -- 标签：加的时候只能填这几列（谁加的、等级、分数这些由数据库管）；改的时候只能改内容和等级
 grant insert (board_id, list_id, name, details, photos) on public.restaurants to authenticated;
 grant update (name, details, photos, level) on public.restaurants to authenticated;
 grant delete on public.restaurants to authenticated;
--- 榜单：加的时候填「哪个库」和名字，之后只能改名字
+-- 榜单：加的时候填「哪个组」和名字，之后只能改名字
 grant insert (board_id, name) on public.lists to authenticated;
 grant update (name) on public.lists to authenticated;
 grant delete on public.lists to authenticated;
--- 用户只能改自己的昵称和头像这两列（用户名、在哪个库都改不了）
-grant update (nickname, avatar) on public.profiles to authenticated;
--- 留言：只能填「留给哪份榜单」「回复哪一条」和内容，写的人和时间由数据库记；改的时候只能改内容
+-- 组：只能改名字、开放 / 封闭，和解散（新建用 create_group）
+grant update (name, closed) on public.boards to authenticated;
+grant delete on public.boards to authenticated;
+-- 用户只能改自己的昵称、头像，和开关好友申请（用户名改不了）
+grant update (nickname, avatar, accept_requests) on public.profiles to authenticated;
+-- 留言：只能填「留给哪个组」「回复哪一条」和内容，写的人和时间由数据库记；改的时候只能改内容
 grant insert (board_id, parent_id, body) on public.comments to authenticated;
 grant update (body) on public.comments to authenticated;
 grant delete on public.comments to authenticated;
--- 投票只能通过 vote()，不能直接写 votes 表
+-- 撤回自己发的好友申请、组邀请
+grant delete on public.friend_requests, public.group_invites to authenticated;
+-- 投票、好友、备注，还有谁进组、谁离组，只能通过上面的函数，不能直接写表
 
 -- 函数权限：Supabase 默认允许网页调用 public 里的所有函数，所以先全部收回
-revoke execute on function public.details_ok(text[]), public.handle_new_user(), public.my_board(),
-  public.can_view(uuid), public.can_edit(uuid), public.can_edit_folder(text),
+revoke execute on function public.details_ok(text[]), public.handle_new_user(), public.my_boards(),
+  public.my_friends(), public.visible_boards(), public.visible_users(), public.can_view(uuid),
+  public.can_edit(uuid), public.is_leader(uuid), public.can_edit_folder(text), public.photo_used(text),
   public.restaurants_guard(), public.comments_touch(), public.votes_sync(),
-  public.save_ranking(jsonb), public.vote(uuid, integer), public.unbind(), public.bind_users(text, text),
-  public.create_board(text), public.add_to_board(text, text), public.remove_from_board(text, text)
+  public.save_ranking(jsonb), public.vote(uuid, integer), public.username_taken(text),
+  public.send_friend_request(text), public.answer_friend_request(uuid, boolean), public.remove_friend(uuid),
+  public.set_remark(uuid, text),
+  public.create_group(text, text), public.invite_to_group(uuid, uuid),
+  public.answer_group_invite(uuid, boolean), public.kick_member(uuid, uuid, boolean), public.leave_group(uuid)
   from public, anon, authenticated;
-grant execute on function public.details_ok(text[]), public.my_board(), public.can_view(uuid),
-  public.can_edit(uuid), public.can_edit_folder(text) to anon, authenticated;
-grant execute on function public.save_ranking(jsonb), public.vote(uuid, integer), public.unbind() to authenticated;
--- bind_users、create_board、add_to_board、remove_from_board 只给数据库管理员用，不给网页
+grant execute on function public.username_taken(text) to anon, authenticated;
+grant execute on function public.details_ok(text[]), public.my_boards(),
+  public.my_friends(), public.visible_boards(), public.visible_users(), public.can_view(uuid),
+  public.can_edit(uuid), public.is_leader(uuid), public.can_edit_folder(text), public.photo_used(text),
+  public.save_ranking(jsonb), public.vote(uuid, integer),
+  public.send_friend_request(text), public.answer_friend_request(uuid, boolean), public.remove_friend(uuid),
+  public.set_remark(uuid, text),
+  public.create_group(text, text), public.invite_to_group(uuid, uuid),
+  public.answer_group_invite(uuid, boolean), public.kick_member(uuid, uuid, boolean), public.leave_group(uuid)
+  to authenticated;
 
-create policy "boards: 能看的" on public.boards
-  for select to anon, authenticated using (public.can_view(id));
+-- 写成 (select f())：一次查询只算一遍，不会每一行都算
+create policy "boards: 能看的和被邀请的" on public.boards
+  for select to authenticated
+  using (id = any ((select public.visible_boards())::uuid[])
+         or id in (select i.board_id from public.group_invites i where i.user_id = (select auth.uid())));
+create policy "boards: 组长能改" on public.boards
+  for update to authenticated
+  using (leader_id = (select auth.uid()))
+  with check (leader_id = (select auth.uid()));
+create policy "boards: 组长能解散" on public.boards
+  for delete to authenticated using (leader_id = (select auth.uid()));
 
-create policy "profiles: 所有人可读" on public.profiles
-  for select to anon, authenticated using (true);
-create policy "profiles: 改自己的昵称和头像" on public.profiles
+create policy "profiles: 能看到的人" on public.profiles
+  for select to authenticated using (id = any ((select public.visible_users())::uuid[]));
+create policy "profiles: 改自己的资料" on public.profiles
   for update to authenticated
   using (id = (select auth.uid()))
   with check (id = (select auth.uid()));
 
--- 封闭库的成员名单：只有成员自己能看到
-create policy "board_members: 成员能看" on public.board_members
-  for select to anon, authenticated using (public.can_view(board_id));
+create policy "board_members: 能看的组" on public.board_members
+  for select to authenticated using (board_id = any ((select public.visible_boards())::uuid[]));
+
+create policy "friendships: 自己的" on public.friendships
+  for select to authenticated using ((select auth.uid()) in (user_a, user_b));
+create policy "friend_requests: 自己发的和收到的" on public.friend_requests
+  for select to authenticated using ((select auth.uid()) in (from_user, to_user));
+create policy "friend_requests: 撤回自己发的" on public.friend_requests
+  for delete to authenticated using (from_user = (select auth.uid()));
+
+create policy "friend_remarks: 自己写的" on public.friend_remarks
+  for select to authenticated using (user_id = (select auth.uid()));
+
+create policy "group_invites: 收到的和自己组的" on public.group_invites
+  for select to authenticated using (user_id = (select auth.uid()) or public.is_leader(board_id));
+create policy "group_invites: 组长能撤回" on public.group_invites
+  for delete to authenticated using (public.is_leader(board_id));
 
 create policy "lists: 能看的" on public.lists
-  for select to anon, authenticated using (public.can_view(board_id));
-create policy "lists: 在自己的库里加" on public.lists
-  for insert to authenticated with check (board_id = (select public.my_board()));
-create policy "lists: 改自己库里的" on public.lists
+  for select to authenticated using (board_id = any ((select public.visible_boards())::uuid[]));
+create policy "lists: 组长能加" on public.lists
+  for insert to authenticated with check (public.is_leader(board_id));
+create policy "lists: 组长能改" on public.lists
   for update to authenticated
-  using (board_id = (select public.my_board()))
-  with check (board_id = (select public.my_board()));
-create policy "lists: 删自己库里的" on public.lists
-  for delete to authenticated using (board_id = (select public.my_board()));
+  using (public.is_leader(board_id))
+  with check (public.is_leader(board_id));
+create policy "lists: 组长能删" on public.lists
+  for delete to authenticated using (public.is_leader(board_id));
 
 create policy "restaurants: 能看的" on public.restaurants
-  for select to anon, authenticated using (public.can_view(board_id));
-create policy "restaurants: 往能编辑的库里加" on public.restaurants
+  for select to authenticated using (board_id = any ((select public.visible_boards())::uuid[]));
+create policy "restaurants: 往自己的组里加" on public.restaurants
   for insert to authenticated with check (public.can_edit(board_id));
-create policy "restaurants: 改能编辑的库里的" on public.restaurants
+create policy "restaurants: 改自己组里的" on public.restaurants
   for update to authenticated
   using (public.can_edit(board_id))
   with check (public.can_edit(board_id));
-create policy "restaurants: 删能编辑的库里的" on public.restaurants
+create policy "restaurants: 删自己组里的" on public.restaurants
   for delete to authenticated using (public.can_edit(board_id));
 
 create policy "votes: 只看自己投的" on public.votes
   for select to authenticated using (user_id = (select auth.uid()));
 
-create policy "comments: 能看的" on public.comments
-  for select to anon, authenticated using (public.can_view(board_id));
--- 留言（不是回复）不能留在自己的榜单；回复哪里都可以（包括回复别人留在自己榜单上的言）
+-- 自己写过的留言，就算后来看不到那个组了，也还能在设置里找到、删掉
+create policy "comments: 能看的和自己写的" on public.comments
+  for select to authenticated
+  using (board_id = any ((select public.visible_boards())::uuid[]) or author_id = (select auth.uid()));
+-- 留言（不是回复）不能留在自己的组；回复哪里都可以（包括回复别人留在自己组里的言）
 create policy "comments: 留言和回复" on public.comments
   for insert to authenticated
   with check (author_id = (select auth.uid())
               and public.can_view(board_id)
-              and (parent_id is not null or board_id is distinct from (select public.my_board())));
+              and (parent_id is not null or not public.can_edit(board_id)));
 create policy "comments: 改自己的" on public.comments
   for update to authenticated
   using (author_id = (select auth.uid()))
@@ -618,7 +880,7 @@ create policy "comments: 删自己的" on public.comments
 
 -- ---------- 图片 ----------
 -- 公开的 photos 桶：谁都能看图（链接里有随机的名字，拿不到链接就看不到）；
--- 登录的人只能往自己能编辑的库的文件夹（库 id/…）里传、删。单张最大 20 MB。
+-- 登录的人只能往自己的组的文件夹（组 id/…）里传、删。单张最大 20 MB。
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('photos', 'photos', true, 20971520,
@@ -656,8 +918,3 @@ create policy "avatars: 传自己的" on storage.objects
 create policy "avatars: 删自己的" on storage.objects
   for delete to authenticated
   using (bucket_id = 'avatars' and (storage.foldername(name))[1] = (select auth.uid())::text);
-
--- ---------- 封闭榜单「世间万物」 ----------
--- 先建好，还没有成员。要谁能进去编辑，就在 SQL Editor 里一个一个加（用户名）：
---   select public.add_to_board('世间万物', '用户名');
-select public.create_board('世间万物');

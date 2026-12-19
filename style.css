@@ -74,12 +74,12 @@ button:active { filter: brightness(1.15); }
 button:disabled { opacity: .5; cursor: default; }
 /* 按钮：按下去轻轻缩一下、松手弹回来；颜色变化也有个过渡 */
 :is(.ghost, .primary, .danger, .friends-btn, .fab, .tabbar button, .seg button, .tabs button, .menu button,
-  .icon-btn, .owner-ava, .c-ava, .avatar-btn, .title-btn, .vote, .back-btn) {
+  .icon-btn, .owner-ava, .c-ava, .avatar-btn, .title-btn, .vote, .back-btn, .home-card) {
   transition: transform .2s var(--ease-out), filter .15s, background-color .2s, color .2s, border-color .2s, opacity .2s;
 }
 :is(.ghost, .primary, .danger, .friends-btn, .fab, .tabbar button, .seg button, .tabs button, .menu button,
   .icon-btn, .owner-ava, .c-ava, .avatar-btn, .title-btn, .vote, .back-btn):active:not(:disabled) { transform: scale(.95); }
-button.block:active:not(:disabled) { transform: scale(.98); } /* 很宽的按钮缩少一点 */
+button:is(.block, .home-card):active:not(:disabled) { transform: scale(.98); } /* 很宽的按钮缩少一点 */
 button.primary { background: var(--primary); color: var(--primary-text); font-weight: 600; }
 button.ghost { background: transparent; border: 1px solid var(--line-strong); }
 button.danger { background: transparent; color: var(--danger); border: 1px solid #5a2a2a; }
@@ -167,10 +167,13 @@ textarea { resize: none; display: block; }
 .ava { transition: transform .2s var(--ease-out); }
 .ava-xs { --s: 22px; }
 .ava-lg { --s: 60px; }
+.ava-xl { --s: min(86vw, 70vh, 480px); }
+.ava-xl.full { border-radius: 0; }
 
 /* ---------- 搜索 + 添加 ---------- */
 .searchrow { display: flex; gap: 8px; padding: 4px 16px 10px; max-width: 560px; margin: 0 auto; }
-.search { position: relative; flex: 1; display: block; }
+.search { position: relative; flex: 1; min-width: 0; display: block; }
+.search input { text-overflow: ellipsis; }
 .search input { height: 42px; padding-right: 40px; border-radius: 10px; background: var(--surface); border-color: var(--line); }
 .search input::-webkit-search-cancel-button { display: none; }
 .search svg { position: absolute; right: 12px; top: 50%; width: 19px; height: 19px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
@@ -186,6 +189,7 @@ textarea { resize: none; display: block; }
   display: inline-flex; align-items: center; gap: 2px;
   background: var(--surface); border: 1px solid var(--line-strong); font-size: 15px; white-space: nowrap;
 }
+#peopleBtn { flex: none; padding: 0 14px; }
 
 /* ---------- 排序列表 ---------- */
 .wrap { max-width: 560px; margin: 0 auto; padding: 0 16px; }
@@ -196,13 +200,19 @@ textarea { resize: none; display: block; }
 .edit-only { display: none !important; }
 .edit-tip { flex: 1; text-align: center; }
 /* 看的不是自己的榜单：顶上写「谁的榜单」（绑定的两个人头像叠在一起），右边「回到我的」 */
-.owner-bar { display: flex; align-items: center; gap: 10px; margin: 2px 0 10px; }
+.owner-bar { display: flex; align-items: center; gap: 10px; margin: 8px 0 10px; }
 .owner-avas { display: flex; flex: none; }
 .owner-avas .ava { --s: 34px; box-shadow: 0 0 0 2px var(--bg); }
-.owner-ava { padding: 0; background: none; border-radius: 50%; } /* 点头像看这个人的统计 */
+.owner-ava { position: relative; padding: 0; background: none; border-radius: 50%; } /* 点头像看这个人的统计 */
 .owner-ava + .owner-ava { margin-left: -10px; }
+.owner-more { align-self: center; margin-left: 6px; font-size: 13px; color: var(--muted); }
+.crown { position: absolute; z-index: 1; top: -9px; left: 50%; width: 18px; margin-left: -9px; pointer-events: none; } /* 组长头像上的小皇冠 */
+.owner-text { min-width: 0; }
+.owner-people { margin-top: 1px; font-size: 13px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.owner-people:empty { display: none; }
 .owner-title { font-size: 18px; font-weight: 800; min-width: 0; overflow-wrap: anywhere; line-height: 1.3; }
 .owner-bar .link { margin-left: auto; flex: none; font-size: 14px; color: var(--muted); }
+.owner-bar .desk { display: none; } /* 只在电脑上显示（手机底部有「主页」） */
 
 /* 好友下拉框：在搜索框右边，菜单从按钮右边往下展开 */
 .friends { position: relative; flex: none; }
@@ -214,6 +224,14 @@ textarea { resize: none; display: block; }
 .fm-avas { display: flex; flex: none; }
 .fm-avas .ava + .ava { margin-left: -7px; box-shadow: 0 0 0 2px var(--surface); }
 .fm-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-head { padding: 8px 12px 4px; font-size: 12px; letter-spacing: .06em; color: var(--muted); }
+/* 有几条好友申请 / 进组邀请 */
+.badge { flex: none; min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #1a0505; font-size: 12px; font-weight: 700; line-height: 18px; text-align: center; }
+.friends-btn, .tabbar [data-act="settings"], .bar-gear { position: relative; }
+.friends-btn.has-dot::after, .has-news :is(.tabbar [data-act="settings"], .bar-gear)::after {
+  content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--danger);
+}
+.has-news .tabbar [data-act="settings"]::after { right: calc(50% - 16px); }
 .fm-who .lock, .owner-lock svg { width: 14px; height: 14px; flex: none; color: var(--muted); }
 .owner-lock { display: inline-flex; vertical-align: -1px; margin-left: 6px; }
 
@@ -224,6 +242,21 @@ textarea { resize: none; display: block; }
   background: var(--board); border-radius: var(--radius); overflow: hidden;
 }
 .board-note { grid-column: 1 / -1; padding: 16px; }
+.note-btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.note-btns p { flex: 0 0 100%; }
+/* 主页：一个人的所有开放组；没创建过组的，上面是放大的一句话 */
+.nothing { padding: 20px 0 12px; font-size: clamp(24px, 4vw, 34px); font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.nothing.morse { letter-spacing: .18em; } /* 下划线之间要有空，不然连成一条线 */
+.home-head { margin: 20px 0 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.home-head:first-child { margin-top: 0; }
+.home-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 10px; }
+.home-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 14px; text-align: left; }
+.home-card .fm-avas .ava { --s: 30px; }
+.home-card .fm-avas .ava + .ava { margin-left: -6px; box-shadow: 0 0 0 2px var(--chip); }
+.home-text { display: grid; flex: 1; min-width: 0; }
+.home-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 600; }
+.home-name > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-card .chev { flex: none; width: 14px; height: 14px; color: var(--muted); }
 .tier {
   grid-column: 2; display: flex; min-width: 0;
   min-height: calc(var(--tile) + 12px); border-top: 1px solid var(--bg);
@@ -494,6 +527,9 @@ dialog.viewer[open].closing { animation: fade-out .2s ease-in forwards; }
   position: absolute; inset: 0; aspect-ratio: auto; max-height: none; border-radius: 0;
   background: #000; touch-action: pan-y pinch-zoom; outline: none;
 }
+/* 头像大图：有图的显示整张方图，没图的是放大的圆形首字；点哪里都关闭 */
+.viewer-ava { position: absolute; inset: 0; display: grid; place-items: center; }
+dialog.viewer[open] .viewer-ava .ava { animation: pop-in .36s var(--ease-out); }
 .viewer-close {
   position: absolute; top: calc(var(--safe-t) + 12px); right: 12px; z-index: 3;
   width: 40px; height: 40px; font-size: 22px; background: rgba(255, 255, 255, .16); color: #fff;
@@ -550,6 +586,7 @@ dialog.viewer[open].closing { animation: fade-out .2s ease-in forwards; }
 .acct-link-main { flex: 1; min-width: 0; }
 .acct-link .url { margin-top: 2px; font-size: 13px; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
 .acct-link button { flex: none; }
+.acct-add { margin-top: 16px; text-align: center; }
 .acct-foot { margin-top: 20px; text-align: center; font-size: 13px; color: var(--muted); }
 
 /* 设置：一组一组的行（像手机的设置），子页面左上角「‹ 设置」返回 */
@@ -584,6 +621,51 @@ button.set-row:active { background: var(--chip); filter: none; }
 .set-add { display: flex; gap: 8px; margin-top: 10px; }
 .set-note { margin: 12px 4px 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
 .set-note.err { color: var(--danger); }
+/* 加好友：输入框下面的红色提示框 */
+.add-err { margin-top: 8px; padding: 9px 14px; border: 1px solid rgba(255, 107, 107, .45); border-radius: var(--radius); background: rgba(255, 107, 107, .12); color: var(--danger); font-size: 14px; }
+/* 好友、组 */
+.set-who { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+/* 只露出一行：名字太长、后面放不下用户名时，用户名换到第二行，就看不见了 */
+.who-text { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; min-width: 0; height: 1.5em; line-height: 1.5; overflow: hidden; }
+.who-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-id { white-space: nowrap; }
+.who-tag { flex: none; padding: 1px 7px; border-radius: 6px; background: var(--chip); font-size: 12px; color: var(--muted); }
+.set-row .lock { width: 14px; height: 14px; flex: none; color: var(--muted); }
+.set-row.static .small-btn { flex: none; }
+/* 好友页：上面的输入框不动，好友太多、一页放不下时，下面这一块自己滚动 */
+#settingsBody.fit { display: flex; flex-direction: column; max-height: 92vh; max-height: 92dvh; }
+.fit > * { flex: none; }
+.fit > .set-scroll { flex: 0 1 auto; min-height: 150px; overflow-y: auto; overscroll-behavior: contain; margin: 10px -12px 0 0; padding-right: 12px; }
+.set-scroll > .set-group:first-child { margin-top: 8px; }
+@media (hover: hover) { /* 电脑上滚动条一直看得见 */
+  .fit > .set-scroll { padding-right: 6px; scrollbar-gutter: stable; }
+  .set-scroll::-webkit-scrollbar { width: 6px; }
+  .set-scroll::-webkit-scrollbar-thumb { border-radius: 3px; background: var(--line-strong); }
+  .set-scroll::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+}
+/* 好友的一行：左边头像和名字（去 TA 的主页），右边「N 个组 ⌄」（展开） */
+.who-btn { flex: 0 1 auto; min-width: 0; padding: 6px 0; background: none; text-align: left; font-size: inherit; }
+.fr-open { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; margin-left: auto; padding: 0 10px; font-size: 14px; color: var(--muted); white-space: nowrap; }
+.fr-open .caret { width: 14px; height: 14px; transition: transform .25s var(--ease-out); }
+.fr-open[aria-expanded="true"] .caret { transform: rotate(180deg); }
+.fr-open + .row-btn { margin-left: -4px; }
+.row-btn { flex: none; width: 34px; height: 34px; background: none; color: var(--muted); }
+.row-btn svg { width: 16px; height: 16px; }
+.fr-groups { background: var(--bg); border-top: 1px solid var(--line); }
+.fr-groups .set-row { min-height: 44px; padding-left: 44px; font-size: 15px; }
+/* 组名前面的星：我当组长的组 */
+.star { display: inline-block; flex: none; width: 15px; height: 15px; }
+.star svg { display: block; width: 100%; height: 100%; }
+.fr-groups .star { margin-right: -4px; }
+.fr-groups + .set-row { border-top: 1px solid var(--line); }
+.fr-none { padding: 12px; text-align: center; font-size: 14px; color: var(--muted); }
+dialog.sheet > #friendMenu { left: auto; min-width: 130px; padding: 4px; transform-origin: top right; }
+dialog.sheet > #friendMenu.up { transform-origin: bottom right; }
+#friendMenu .danger-text { color: var(--danger); }
+.set-gap { margin-top: 12px; }
+.set-pad { padding: 14px; }
+.set-row.inv { flex-direction: column; align-items: stretch; gap: 8px; }
+.inv-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 /* 第一次打开：选语言 */
 #langDialog > div { padding-top: 22px; text-align: center; }
 #langTitle { margin-bottom: 18px; font-size: 18px; outline: none; }
@@ -619,18 +701,20 @@ button.set-row:active { background: var(--chip); filter: none; }
 .c-write { margin-bottom: 6px; }
 .c-item { display: flex; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
 .c-write + .c-item, .c-form + .c-item { border-top: 0; }
-.c-ava { flex: none; padding: 0; background: none; border-radius: 50%; }
+.c-ava { flex: none; align-self: flex-start; padding: 0; background: none; border-radius: 50%; }
 .c-ava .ava { --s: 36px; }
 .c-main { flex: 1; min-width: 0; }
-.c-meta { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+/* 名字、「回复 @谁」、日期：日期总是写全；放不下时前两个平分剩下的，短的写全，太长的用省略号 */
+.c-meta { display: grid; grid-template-columns: minmax(0, max-content) max-content; justify-content: start; align-items: baseline; gap: 8px; min-width: 0; }
+.c-meta:has(.c-to) { grid-template-columns: repeat(2, minmax(0, max-content)) max-content; }
 .c-name { padding: 0; background: none; font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.c-time { flex: none; font-size: 12px; color: var(--muted); }
+.c-time { font-size: 12px; color: var(--muted); white-space: nowrap; }
 .c-body { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .c-actions { display: flex; align-items: baseline; gap: 16px; margin-top: 4px; }
 .c-actions .link { font-size: 13px; color: var(--muted); }
 .c-edited { margin-left: 4px; font-size: 12px; color: var(--muted); font-style: italic; }
-.c-to { flex: none; font-size: 12px; color: var(--muted); }
-.c-at { padding: 0; background: none; font-size: 12px; color: var(--muted); }
+.c-to { display: flex; align-items: baseline; gap: .3em; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.c-at { min-width: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: none; font-size: 12px; color: var(--muted); }
 .c-thread { border-top: 1px solid var(--line); }
 .c-write + .c-thread, .c-form + .c-thread { border-top: 0; }
 .c-thread > .c-item { border-top: 0; }
@@ -675,8 +759,10 @@ body.editing .fab { display: none !important; }
   .carousel .nav { display: grid; opacity: 0; transition: opacity .15s; }
   .carousel:hover .nav, .carousel:focus-within .nav { opacity: 1; }
   #carousel { cursor: zoom-in; }
-  .viewer-carousel { cursor: zoom-out; }
+  .viewer-carousel, .viewer-ava { cursor: zoom-out; }
+  .avatar-btn.view { cursor: zoom-in; }
   .chip { cursor: pointer; }
+  .who-btn:hover .who-name { text-decoration: underline; text-underline-offset: 3px; }
   .chip:hover { outline: 2px solid rgba(255, 255, 255, .75); outline-offset: -2px; }
   body:not(.editing) .chip:hover { transform: translateY(-2px); }
   body:not(.editing) .chip:active { transform: scale(.95); }
@@ -706,6 +792,7 @@ body.editing .toast { bottom: calc(var(--tile) + 70px + var(--safe-b)); }
   .bar { max-width: 560px; margin: 0 auto; }
   .tabbar { left: 50%; right: auto; width: 560px; transform: translateX(-50%); border: 1px solid var(--line); border-bottom: 0; border-radius: 14px 14px 0 0; }
   dialog.sheet { margin: auto; width: 480px; max-height: 86vh; border-radius: 16px; }
+  #settingsBody.fit { max-height: 86vh; }
   /* 弹窗在屏幕中间：从稍微小一点、稍微低一点的地方放大淡入 */
   dialog.sheet[open] { animation-name: pop-in; animation-duration: .32s; }
   dialog.sheet[open].closing { animation-name: pop-out; animation-duration: .2s; }
@@ -726,6 +813,8 @@ body.editing .toast { bottom: calc(var(--tile) + 70px + var(--safe-b)); }
   .bar-gear { display: inline-grid; }
   .list-name { max-width: 360px; }
   .fab { display: grid; }
+  .owner-bar .desk { display: block; }
+  .owner-bar .link:not([hidden]) + .link { margin-left: 8px; }
   .wrap { max-width: var(--page); padding: 0 32px; }
   .list-head { margin-bottom: 10px; }
 

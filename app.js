@@ -3,11 +3,12 @@
 /* =====================================================================
    锐评 · 前端逻辑
    数据在 Supabase：
-     boards（库）/ profiles（用户，每人属于一个库）/ lists（库里的一份份榜单：Ottawa、Toronto、奶茶……）
-     restaurants（标签，属于某个库的某份榜单）/ votes（投票）/ comments（留言和回复）
-     board_members（封闭库的成员：比如「世间万物」只有成员看得到、能编辑）
-     图片在 Storage 的 photos 桶里（库 id/随机名.jpg，外加一张 .thumb.jpg 缩略图）
-   绑定的两个人共用一个库：一个人加的东西，另一个人的待评区里也有。
+     profiles（用户）/ friendships（好友）/ friend_requests（还没答应的好友申请）/ friend_remarks（自己给好友写的备注）
+     boards（组，1–7 个人）/ board_members（组里的人）/ group_invites（还没答应的进组邀请）
+     lists（组里的一份份榜单：Ottawa、Toronto、奶茶……）
+     restaurants（标签，属于某个组的某份榜单）/ votes（投票）/ comments（留言和回复）
+     图片在 Storage 的 photos 桶里（组 id/随机名.jpg，外加一张 .thumb.jpg 缩略图）
+   登录以后能看到：自己在的组，和有好友在里面的开放组。没登录的人什么都看不到（数据库里也是这样限制的）。
    每个标签只有一个等级（1–10，null = 待评），网页上可以切换「夯拉 / 字母 / 数字」三种显示样式。
    ===================================================================== */
 
@@ -128,7 +129,7 @@ function tierSpan(level) {
 const STYLES = ['tier', 'letter', 'number'];
 
 const STYLE_KEY = 'ruiping.ratingStyle';
-const LIST_KEY = 'ruiping.lists'; // 每个库上次看的是哪份榜单：{ 库 id: 榜单 id }
+const LIST_KEY = 'ruiping.lists'; // 每个组上次看的是哪份榜单：{ 组 id: 榜单 id }
 const OLD_REGION_KEY = 'ruiping.region'; // 旧版存的地区（ottawa / toronto）：第一次打开新版时选同名的那份
 
 const USERNAME_RE = /^[a-z0-9]{3,20}$/;
@@ -150,12 +151,14 @@ const GIF_BYTES = 8 * 1024 * 1024; // 不超过 8 MB 的动图原样上传（还
 const THUMB_PX = 360;
 const UPLOADS_AT_ONCE = 2; // 同时传几张
 const AVATAR_BUCKET = 'avatars';
-const AVATAR_PX = 256; // 头像裁成 256×256 的 JPG：手机高清屏上也清楚，文件只有几十 KB
+const AVATAR_PX = 640; // 头像裁成 640×640 的 JPG：点开看大图也清楚，文件 100 KB 左右
 const MAX_NICK = 20;
 const MAX_LIST = 20;
+const MAX_GROUPS = 3; // 最多当几个组的组长、一个组最多几个人（数据库里也限制了）
+const MAX_MEMBERS = 7;
+const SEARCH_FRIENDS = 8; // 好友超过这么多个，邀请的时候才显示搜索框
 const MAX_COMMENT = 120;
-const FRIENDS_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-friends.sql`;
-const LISTS_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-lists.sql`;
+const UPGRADE_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-groups.sql`;
 // 添加时「名称」框里的灰色提示字，每次随机一句
 const NAME_HINTS = [T`到此一游`, T`好吃么`, T`今天吃什么了`, T`饿！！！！`, T`饭！！！！`, T`请不要往排行榜里投毒`,
   T`我靠好饿`, T`你们今天想恶评点什么？`, T`好言难劝饿死鬼`, ':P', T`吃饱了？`];
@@ -166,20 +169,22 @@ const COMMENT_HINTS = [T`野榜`, T`锐评你的锐评`, T`到此一游`, T`吃�
 let sb = null;
 const state = {
   user: null, me: null,
-  profiles: [], boards: [], members: [], lists: [], // 看得到的所有用户、库、封闭库的成员、榜单
-  boardId: null, restaurants: [], // 正在看的库和它里面的标签
-  myRestaurants: [], // 自己那个库的标签（在看别人的榜单时，账户里的统计、设置、导出备份用这个）
+  profiles: [], boards: [], members: [], lists: [], // 看得到的所有用户、组、组员、榜单
+  remarks: new Map(), // 自己给好友写的备注（好友 id → 备注）
+  friendships: [], requests: [], invites: [], // 好友；还没答应的好友申请、进组邀请（自己发的和收到的）
+  boardId: null, restaurants: [], // 正在看的组和它里面的标签
+  visit: null, // 正在看谁的主页（自己的或者好友的）：这个人的 id（这时 boardId 是空的）
+  myRestaurants: [], // 自己所有组里的标签（账户里的统计、设置、导出备份用这个）
   myVotes: new Map(), // 自己投过的票：标签 id → 1 / -1
   comments: [], commentsError: null, // 当前这份榜单下面的留言（包括回复）
   loaded: false, loadedAt: 0, loadError: null,
 };
 let ratingStyle = STYLES.includes(lsGet(STYLE_KEY)) ? lsGet(STYLE_KEY) : 'tier';
 let listId = null; // 正在看的榜单
-let wantListName = null; // 自己选的那份榜单的名字：换到别人的库时先找同名的（从我的 Toronto 去看朋友的 Toronto）
+let wantListName = null; // 自己选的那份榜单的名字：换到别的组时先找同名的（从我的 Toronto 去看朋友的 Toronto）
 let editing = null; // 编辑模式：{ ids: [...], pending: Map(id → 等级或 null) }
 let detailId = null;
 let authMode = 'login';
-let afterLogin = false; // 刚在网页上点了「登录」：登进去以后先看自己的排行（就算是从别人的链接点进来的）
 let form = null; // 添加 / 编辑弹窗：{ id, boardId, listId, photos: [...], removed: [...], saved }
 let drag = null; // 编辑模式里拖标签
 let photoDrag = null; // 添加页里长按拖图片排序
@@ -189,7 +194,7 @@ let renaming = false; // 账户里正在改昵称
 let profileId = null; // 正在看谁的统计（点榜单标题旁边的头像）
 let commentDraft = null; // 正在写的留言：{ mode: 'new' 留言 | 'reply' 回复 | 'edit' 改, id, parentId, text, hint }
 let commentFocus = null; // 换到另一份榜单以后，要滚到哪条留言（设置 → 管理评论 → 去看看）
-let settingsView = 'main'; // 设置里在看哪一页：main / lists（编辑榜单）/ comments（管理评论）
+let settingsView = 'main'; // 设置里在看哪一页：main / friends / groups / group（一个组）/ invite（邀请好友进这个组）/ comments / photos / backup
 let settingsData = null; // 管理评论：{ loading, error, mine: [...], all: [...], selected: Set, editingId, editText }
 let listEditing = null; // 编辑榜单里正在改名的那份：{ id, text }
 
@@ -268,7 +273,7 @@ function animateIn(els, { x = 0, y = 8, scale = 1, duration = 380, stagger = 0, 
 // 换榜单 / 进出编辑 / 第一次打开：标签一个接一个冒出来，下面几块跟着浮上来
 function animateBoard() {
   animateIn([$('#ownerBar'), $('#listHead')].filter((el) => !el.hidden), { y: 6, duration: 320 });
-  animateIn($$('#board .chip, #pool .chip'), { y: 6, scale: 0.92, duration: 420, stagger: 18 });
+  animateIn($$('#board .chip, #pool .chip, #board .home-card'), { y: 6, scale: 0.92, duration: 420, stagger: 18 });
   animateIn([$('#pool'), $('#stats'), $('#comments')].filter((el) => !el.hidden), { y: 10, stagger: 50 });
 }
 
@@ -330,9 +335,9 @@ function toast(msg, isError = false) {
 
 function errMsg(e) {
   const m = (e && (e.message || e.error_description || e.error)) || String(e);
-  // 网页是新的、数据库还没跑 upgrade-lists.sql / upgrade-friends.sql
-  if (/\b(lists|board_members|votes|list_id|score|parent_id)\b.*(does not exist|schema cache)|schema cache.*\b(lists|board_members|votes)\b|public\.vote\b/i.test(m)) return LISTS_HINT;
-  if (/(nickname|avatar|comments).*(does not exist|schema cache)/i.test(m)) return FRIENDS_HINT;
+  if (/does not exist|schema cache/i.test(m)) return UPGRADE_HINT; // 网页是新的、数据库还没跑最新的 upgrade-*.sql
+  if (/boards_leader_name_key/i.test(m)) return T`你已经有一个叫这个名字的组了`;
+  if (/boards_name_check/i.test(m)) return T`组的名字最多 ${MAX_LIST} 个字，也不能是空白`;
   if (/comments_parent_fk/i.test(m)) return T`评论已消失`;
   if (/comments_body_check/i.test(m)) return T`留言最多 ${MAX_COMMENT} 个字，也不能是空白`;
   if (/lists_board_name_key/i.test(m)) return T`已经有一份叫这个名字的榜单了`;
@@ -374,42 +379,61 @@ async function busy(btn, fn) {
 /* ---------- 派生数据 ---------- */
 const byId = (id) => state.restaurants.find((r) => r.id === id);
 const profileOf = (id) => state.profiles.find((p) => p.id === id) || null;
-// 网页上显示的名字：有昵称用昵称，没有就用用户名（登录、链接里还是用用户名）
-const displayName = (p) => (p ? p.nickname || p.username : T`某人`);
+// 网页上显示的名字：自己给 TA 写了备注就用备注，不然用昵称，再没有就用用户名（登录、链接里还是用用户名）
+const ownName = (p) => p.nickname || p.username;
+const displayName = (p) => (p ? state.remarks.get(p.id) || ownName(p) : T`某人`);
 const nameOf = (id) => displayName(profileOf(id));
 const usernameOf = (id) => profileOf(id)?.username || T`某人`;
 const boardOf = (id = state.boardId) => state.boards.find((b) => b.id === id) || null;
-const isClosed = (id = state.boardId) => !!boardOf(id)?.closed; // 封闭的库（世间万物）
-// 一个库里的人：普通的库是用这个库的人（绑定的两个人），封闭的库是成员
-function membersOf(id = state.boardId) {
-  if (isClosed(id)) {
-    return state.members.filter((m) => m.board_id === id).map((m) => profileOf(m.user_id)).filter(Boolean).sort(byCreated);
-  }
-  return state.profiles.filter((p) => p.board_id === id).sort(byCreated);
-}
-// 库的名字：封闭的库有自己的名字；普通的库是主人的名字（绑定的两个人用 & 连起来）
-const boardTitle = (id = state.boardId) => (isClosed(id) ? boardOf(id).name : membersOf(id).map(displayName).join(' & '));
-const owners = () => boardTitle();
-const isOwn = () => !!state.me && state.me.board_id === state.boardId; // 在看自己的库
+const isClosed = (id = state.boardId) => !!boardOf(id)?.closed; // 封闭的组：只有组员能看
 const isMemberOf = (id) => !!state.me && state.members.some((m) => m.board_id === id && m.user_id === state.me.id);
-// 能不能改正在看的库：自己的，或者自己是成员的封闭库
-const canEdit = () => isOwn() || (isClosed() && isMemberOf(state.boardId));
-// 登录了，但现在看的不是自己的库（别人的链接、好友下拉框、世间万物）
-const viewingOther = () => !!state.me && !!state.boardId && !isOwn();
-// 能不能投票：只能给别人的榜单投（访客也显示按钮，点了先登录）
-const canVote = () => !!state.boardId && !isClosed() && !canEdit();
-const partners = () => (state.me ? state.profiles.filter((p) => p.board_id === state.me.board_id && p.id !== state.me.id) : []);
-// 好友下拉框里的所有库：每个人（绑定的人共用一个）的库，按最早注册的人排；后面是自己能进的封闭库
-function allBoards() {
-  const boards = new Map();
-  [...state.profiles].sort(byCreated).forEach((p) => {
-    if (!boards.has(p.board_id)) boards.set(p.board_id, []);
-    boards.get(p.board_id).push(p);
-  });
-  const personal = [...boards].map(([id, members]) => ({ id, members, closed: false }));
-  const closed = state.boards.filter((b) => b.closed).sort(byCreated).map((b) => ({ id: b.id, members: membersOf(b.id), closed: true }));
-  return [...personal, ...closed];
+const isLeader = (id = state.boardId) => !!state.me && boardOf(id)?.leader_id === state.me.id;
+// 按名字的首字母排：中文看拼音，和英文名混在一起排；数字、符号在最前面
+const zhOrder = new Intl.Collator('zh-CN-u-co-pinyin', { numeric: true });
+const PINYIN = [...'阿八嚓哒妸发旮哈讥咔垃痳拏噢妑七呥仨他屲夕丫帀'].map((c, k) => [c, 'ABCDEFGHJKLMNOPQRSTWXYZ'[k]]); // 每个字母拼音最靠前的字
+function initialOf(name) {
+  const c = [...name][0] || '';
+  if (!/\p{Script=Han}/u.test(c)) return c.normalize('NFD')[0]?.toUpperCase() || '';
+  return PINYIN.filter(([first]) => zhOrder.compare(first, c) <= 0).pop()?.[1] || 'A';
 }
+const byText = (x, y) => zhOrder.compare(initialOf(x), initialOf(y)) || zhOrder.compare(x, y);
+const byName = (x, y) => byText(displayName(x), displayName(y));
+// 组里的人：组长在最前面，然后是自己，其他人按名字的首字母
+function membersOf(id = state.boardId) {
+  const leader = boardOf(id)?.leader_id;
+  const me = state.me?.id;
+  return state.members.filter((m) => m.board_id === id)
+    .map((m) => profileOf(m.user_id)).filter(Boolean)
+    .sort((x, y) => (y.id === leader) - (x.id === leader) || (y.id === me) - (x.id === me) || byName(x, y));
+}
+const boardTitle = (id = state.boardId) => boardOf(id)?.name || '';
+// 标签上写的名字：已经不在这个组里的人后面写「（离组）」
+const nameHere = (id) => (id && !state.members.some((m) => m.board_id === state.boardId && m.user_id === id) ? T`${nameOf(id)}（离组）` : nameOf(id));
+const isOwn = () => isMemberOf(state.boardId); // 在看自己的组
+const canEdit = isOwn; // 组员都能添加、排序
+const canVote = () => !!state.boardId && !isOwn(); // 只能给别人的组投票
+const friendIds = () => state.friendships.map((f) => (f.user_a === state.me?.id ? f.user_b : f.user_a));
+const friends = () => friendIds().map(profileOf).filter(Boolean).sort(byName);
+const incoming = () => state.requests.filter((r) => r.to_user === state.me?.id).sort(byCreated);
+const askedMe = (id) => state.requests.some((r) => r.from_user === id); // TA 申请了加我，我还没答应
+const outgoing = () => state.requests.filter((r) => r.from_user === state.me?.id).sort(byCreated);
+const myInvites = () => state.invites.filter((i) => i.user_id === state.me?.id).sort(byCreated);
+// 自己在的组（「组」下拉框、设置里）：当组长的在前，当组员的在后；同一种的先建的在前
+const myBoards = () => state.boards.filter((b) => isMemberOf(b.id))
+  .sort((x, y) => isLeader(y.id) - isLeader(x.id) || byCreated(x, y));
+// 一个好友在的所有开放组：自己也加入了的在前面；加入了的和没加入的里面，都是 TA 当组长的在前、当组员的在后；同一种的按名字的首字母
+function openGroupsOf(userId) {
+  const rank = (b) => (isMemberOf(b.id) ? 0 : 2) + (b.leader_id === userId ? 0 : 1);
+  return state.boards.filter((b) => !b.closed && canSee(b.id) && state.members.some((m) => m.board_id === b.id && m.user_id === userId))
+    .sort((x, y) => rank(x) - rank(y) || byText(x.name, y.name) || byCreated(x, y));
+}
+// 有好友在里面、自己不在的开放组（好友是组长或组员都算；被邀请但还没进的组也能看到名字，不算在里面）
+function friendBoards() {
+  const ids = new Set(friendIds());
+  const near = new Set(state.members.filter((m) => ids.has(m.user_id)).map((m) => m.board_id));
+  return state.boards.filter((b) => !b.closed && near.has(b.id) && !isMemberOf(b.id));
+}
+const canSee = (id) => isMemberOf(id) || friendBoards().some((b) => b.id === id);
 const listsOf = (boardId) => state.lists.filter((l) => l.board_id === boardId).sort(byListOrder);
 const curList = () => state.lists.find((l) => l.id === listId && l.board_id === state.boardId) || null;
 const inList = () => state.restaurants.filter((r) => r.list_id === listId);
@@ -436,13 +460,17 @@ function avatarHtml(p, cls = '') {
 }
 
 const LOCK_ICON = '<svg class="lock" viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
+const CROWN_ICON = '<svg class="crown" viewBox="0 0 20 16" aria-hidden="true"><path d="M2.5 14 1.2 4.4l4.9 3.4L10 1.5l3.9 6.3 4.9-3.4L17.5 14z" fill="#ffc93c" stroke="#7a5200" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+const STAR_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.4 2 4.3 4.7.6-3.5 3.2.9 4.7L8 11.9l-4.1 2.3.9-4.7L1.3 6.3 6 5.7z" fill="#ffc93c"/></svg>';
+const CARET_ICON = '<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const DOTS_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></g></svg>';
 const CHEVRON = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const BACK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const THUMB_PATH = 'M6.6 8.4 9.7 3.1c.3-.5.8-.7 1.3-.6 1 .2 1.6 1.1 1.4 2.1l-.5 2.8h3.6c1.1 0 1.9 1 1.7 2.1l-1 5.2c-.2.9-.9 1.5-1.8 1.5H6.6zM2.8 8.4H5v8.4H2.8z';
 const THUMB_UP = `<svg viewBox="0 0 20 20" aria-hidden="true"><path d="${THUMB_PATH}" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
 const THUMB_DOWN = `<svg viewBox="0 0 20 20" aria-hidden="true"><path transform="rotate(180 10 10)" d="${THUMB_PATH}" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
 
-/* ---------- 每个库上次看的是哪份榜单 ---------- */
+/* ---------- 每个组上次看的是哪份榜单 ---------- */
 function savedLists() {
   try { return JSON.parse(lsGet(LIST_KEY) || '{}') || {}; } catch { return {}; }
 }
@@ -452,9 +480,9 @@ function rememberList() {
   all[state.boardId] = listId;
   lsSet(LIST_KEY, JSON.stringify(all));
 }
-// 换到一个库时显示哪份榜单：还是这个库就不换；换了库，先找和自己选的那份同名的，
-// 再找上次在这个库看的那份，再找旧版存的地区，最后是第一份。
-// （朋友没有同名的、临时显示了别的，回到自己的库还是原来那份）
+// 换到一个组时显示哪份榜单：还是这个组就不换；换了组，先找和自己选的那份同名的，
+// 再找上次在这个组看的那份，再找旧版存的地区，最后是第一份。
+// （朋友没有同名的、临时显示了别的，回到自己的组还是原来那份）
 function pickList(boardId) {
   const lists = listsOf(boardId);
   if (!lists.length) return null;
@@ -465,47 +493,48 @@ function pickList(boardId) {
   return (byName(wantListName) || lists.find((l) => l.id === saved) || byName(lsGet(OLD_REGION_KEY)) || lists[0]).id;
 }
 
-/* ---------- 网址：?u=用户名 是这个人的榜单，?b=库 id 是封闭榜单（世间万物，只有成员能打开） ---------- */
+/* ---------- 网址：什么都不带是自己的主页；?g=组 id 是一个组；?u=用户名 是这个人的主页，也是「我的好友链接」：已经是好友就去看 TA 的主页，不是就加好友 ----------
+   （?b= 是旧版的封闭榜单链接，和 ?g= 一样） */
+const LINK_KEYS = ['u', 'b', 'g'];
 const urlParam = (k) => (new URLSearchParams(location.search).get(k) || '').trim().toLowerCase();
-const linkUser = () => urlParam('u');
-const linkBoard = () => urlParam('b');
 const myLink = () => `${location.origin}${location.pathname}?u=${encodeURIComponent(state.me.username)}`;
-const hasLink = () => ['u', 'b'].some((k) => new URLSearchParams(location.search).has(k));
-// 现在的网址，把 ?u= / ?b= 换成 params（不传 = 只去掉），别的参数留着
+const hasLink = () => LINK_KEYS.some((k) => new URLSearchParams(location.search).has(k));
+// 现在的网址，把上面这几个换成 params（不传 = 只去掉），别的参数留着
 function linkUrl(params = {}) {
   const url = new URL(location.href);
-  url.searchParams.delete('u');
-  url.searchParams.delete('b');
+  LINK_KEYS.forEach((k) => url.searchParams.delete(k));
   Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
   return url.pathname + url.search + url.hash;
 }
-// 把网址里的 ?u= / ?b= 去掉（不刷新页面，也不留「返回」记录）
+// 把网址里的 ?g= / ?u= 去掉（不刷新页面，也不留「返回」记录）
 function dropLinkParams() {
   if (hasLink()) history.replaceState(history.state, '', linkUrl());
 }
 
-// 去看某个库：网址换成对应的 ?u= / ?b=（浏览器的「返回」能回到上一份）。看的是自己的就等于回主页
+// 去看某个组：网址换成 ?g=（浏览器的「返回」能回来）
 function goToBoard(id) {
-  if (state.me && id === state.me.board_id) { goMine(); return; }
-  const owner = isClosed(id) ? null : membersOf(id)[0];
-  if (!isClosed(id) && !owner) return;
-  history.pushState(null, '', linkUrl(owner ? { u: owner.username } : { b: id }));
+  if (!canSee(id)) return;
+  if (id === state.boardId) { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); return; } // 已经在看了
+  history.pushState(null, '', linkUrl({ g: id }));
   switchBoard();
 }
 
-function goBoard(username) {
-  const p = state.profiles.find((x) => x.username === username);
-  if (p) goToBoard(p.board_id);
-}
-
-// 回到自己的榜单（访客：回到网站默认的那份）
-function goMine() {
-  if (hasLink()) history.pushState(null, '', linkUrl());
+// 去看一个人的主页：自己的（网址什么都不带）或者好友的；还不是好友的，去加好友
+function goHomeOf(userId) {
+  const p = profileOf(userId);
+  if (!p) return;
+  if (userId !== state.me?.id && !friendIds().includes(userId)) {
+    if (p.accept_requests || askedMe(userId)) openFriends(p.username); else toast(T`${displayName(p)} 关闭了好友申请`, true);
+    return;
+  }
+  if (state.visit === userId) { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); return; } // 已经在看了
+  history.pushState(null, '', linkUrl(userId === state.me.id ? {} : { u: p.username }));
   switchBoard();
 }
 
 // 网址已经换好了，按网址重新加载
 async function switchBoard() {
+  nothingHere.visit = null; // 下次去看空页面换一句
   if (editing) exitEdit();
   closeAllSheets();
   closeMenus();
@@ -558,62 +587,70 @@ async function onSession(session) {
   if (sessionSeen && (state.user?.id ?? null) === (user?.id ?? null)) return;
   sessionSeen = true;
   if (editing) exitEdit();
-  if (user && afterLogin) { afterLogin = false; dropLinkParams(); }
-  state.user = user; // null = 访客，只能看
+  state.user = user; // null = 没登录
   await loadAll();
 }
 
-// 显示哪个库：网址里有 ?b= 就看这个封闭榜单（得是成员），有 ?u=用户名 就看这个人的；
-// 都没有的话，登录了看自己的，访客看 homeUser 的
+// 没登录的人什么都看不到
+const NO_DATA = () => ({
+  me: null, profiles: [], boards: [], members: [], lists: [], friendships: [], requests: [], invites: [], remarks: new Map(),
+  boardId: null, visit: null, restaurants: [], myRestaurants: [], myVotes: new Map(), comments: [], commentsError: null, loadError: null,
+});
+
+// 显示什么：网址里有 ?g= 就看这个组，有 ?u=用户名 就看这个人的主页；都没有就是自己的主页
 let loadSeq = 0;
 async function loadAll() {
-  const seq = ++loadSeq; // 几次加载撞在一起时（比如刚好在切换榜单），只用最后一次的结果
+  const seq = ++loadSeq; // 几次加载撞在一起时（比如刚好在切换组），只用最后一次的结果
+  let addName = ''; // 打开的是「我的好友链接」，但还不是好友：加载完以后打开「加好友」
   try {
-    // 第一轮：所有人、库、成员、榜单（都不大），一起拿
-    const [profiles, boards, members, lists] = await Promise.all([
-      must(sb.from('profiles').select('*')), // select('*')：数据库还没加昵称、头像这两列时也照样能用
-      must(sb.from('boards').select('*')),
-      must(sb.from('board_members').select('*')),
-      must(sb.from('lists').select('*')),
-    ]);
-    const me = state.user ? profiles.find((p) => p.id === state.user.id) || null : null;
-    const wantBoard = linkBoard();
-    const wantUser = linkUser();
-    let boardId = null;
-    let missing = '';
-    if (wantBoard) {
-      // 封闭榜单：不是成员的话数据库根本不会返回它，所以这里找不到
-      const b = boards.find((x) => x.id === wantBoard && x.closed);
-      if (b) boardId = b.id; else missing = T`没有找到这份榜单（也可能是没有权限看）`;
-    } else if (wantUser) {
-      const p = profiles.find((x) => x.username === wantUser);
-      if (p) boardId = p.board_id; else missing = T`没有找到用户「${wantUser.slice(0, 20)}」`;
+    if (!state.user) {
+      Object.assign(state, NO_DATA());
+    } else {
+      // 第一轮：看得到的人、组、榜单，还有好友和邀请（都不大），一起拿
+      const tables = ['profiles', 'boards', 'board_members', 'lists', 'friendships', 'friend_requests', 'group_invites', 'friend_remarks'];
+      const [profiles, boards, members, lists, friendships, requests, invites, remarks] = await Promise.all(tables.map((t) => must(sb.from(t).select('*'))));
+      if (seq !== loadSeq) return;
+      const me = profiles.find((p) => p.id === state.user.id) || null;
+      Object.assign(state, { me, profiles, boards, members, lists, friendships, requests, invites,
+        remarks: new Map(remarks.map((r) => [r.friend_id, r.remark])) });
+      const mine = myBoards();
+      const wantBoard = urlParam('g') || urlParam('b');
+      const wantUser = urlParam('u');
+      let boardId = null;
+      let visit = me?.id || null;
+      let missing = '';
+      if (wantBoard) {
+        if (canSee(wantBoard)) { boardId = wantBoard; visit = null; } else missing = T`没有找到这个组（也可能是没有权限看）`;
+      } else if (wantUser) {
+        const p = profiles.find((x) => x.username === wantUser && (x.id === me?.id || friendIds().includes(x.id)));
+        if (p) visit = p.id; else addName = wantUser;
+      }
+      // 第二轮：正在看的组和自己所有组的标签（一个组查一次）；正在看的组的留言；自己投过的票
+      const ids = [...new Set([boardId, ...mine.map((b) => b.id)])].filter(Boolean);
+      const [rows, talk, votes] = await Promise.all([
+        Promise.all(ids.map((id) => must(sb.from('restaurants').select('*').eq('board_id', id)))),
+        boardId ? sb.from('comments').select('*').eq('board_id', boardId) : { data: [], error: null }, // 留言拿不到不影响看榜单
+        sb.from('votes').select('restaurant_id,value'),
+      ]);
+      if (seq !== loadSeq) return;
+      if (!me) toast(T`没找到你的用户资料，请确认已经运行了最新的 schema.sql`, true);
+      if (missing || addName || visit === me?.id) dropLinkParams();
+      if (missing) toast(missing, true);
+      if (talk.error) console.warn('留言加载失败', talk.error);
+      if (votes.error) console.warn('投票加载失败', votes.error);
+      const byBoard = new Map(ids.map((id, k) => [id, rows[k]]));
+      Object.assign(state, {
+        boardId,
+        visit,
+        restaurants: byBoard.get(boardId) || [],
+        myRestaurants: mine.flatMap((b) => byBoard.get(b.id)),
+        myVotes: new Map((votes.data || []).map((v) => [v.restaurant_id, v.value])),
+        comments: talk.data || [], commentsError: talk.error ? errMsg(talk.error) : null,
+        loadError: null,
+      });
     }
-    if (!boardId) boardId = me ? me.board_id : await homeBoard(profiles);
-    // 第二轮：这个库的标签和留言；在看别人的库时顺便拿一份自己的（账户里的统计、设置、导出备份要用）；自己投过的票
-    const own = !!me && boardId === me.board_id;
-    const [restaurants, talk, myRows, votes] = boardId
-      ? await Promise.all([
-        must(sb.from('restaurants').select('*').eq('board_id', boardId)),
-        sb.from('comments').select('*').eq('board_id', boardId), // 留言拿不到不影响看榜单
-        me && !own ? must(sb.from('restaurants').select('*').eq('board_id', me.board_id)) : null,
-        me ? sb.from('votes').select('restaurant_id,value') : null,
-      ])
-      : [[], { data: [], error: null }, null, null];
-    if (seq !== loadSeq) return;
-    if (state.user && !me) toast(T`没找到你的用户资料，请确认已经运行了最新的 schema.sql`, true);
-    if (missing) { dropLinkParams(); toast(missing, true); }
-    if (talk.error) console.warn('留言加载失败', talk.error);
-    if (votes?.error) console.warn('投票加载失败', votes.error);
-    Object.assign(state, {
-      profiles, boards, members, lists, me, boardId, restaurants,
-      myRestaurants: me ? (own ? restaurants : myRows || []) : [],
-      myVotes: new Map((votes?.data || []).map((v) => [v.restaurant_id, v.value])),
-      comments: talk.data || [], commentsError: talk.error ? errMsg(talk.error) : null,
-      loadError: null,
-    });
-    listId = pickList(boardId);
-    if (!wantListName && !isClosed(boardId)) wantListName = curList()?.name || null;
+    listId = pickList(state.boardId);
+    if (!wantListName) wantListName = curList()?.name || null;
     rememberList();
     checkDraftTarget();
   } catch (e) {
@@ -626,26 +663,24 @@ async function loadAll() {
   state.loadedAt = Date.now();
   renderAll();
   if (first) animateBoard(); // 第一次打开：标签一个接一个冒出来
+  if (addName) openFriends(addName);
 }
 
-// 访客看谁的榜：config.js 里的 homeUser；没填就看标签最多的那个库
-async function homeBoard(profiles) {
-  const home = cfg.homeUser && profiles.find((p) => p.username === String(cfg.homeUser).toLowerCase());
-  if (home) return home.board_id;
-  const rows = await must(sb.from('restaurants').select('board_id'));
-  const count = {};
-  rows.forEach((r) => { count[r.board_id] = (count[r.board_id] || 0) + 1; });
-  const best = Object.keys(count).sort((a, b) => count[b] - count[a])[0];
-  return best || [...profiles].sort(byCreated)[0]?.board_id || null;
+// 打开「好友」页；name = 先填好的用户名
+function openFriends(name = '') {
+  openSettings('friends');
+  if (!name || !state.me) return;
+  $('#friendAddForm').elements.name.value = name;
+  toast(T`你们还不是好友，点「发送申请」加 ${name}`);
 }
 
-// 只重新拿这个库的标签（排完序、编辑之前用；比整个重新加载快）
+// 只重新拿这个组的标签（排完序、编辑之前用；比整个重新加载快）
 async function refreshRestaurants() {
   const boardId = state.boardId;
   const rows = await must(sb.from('restaurants').select('*').eq('board_id', boardId));
   if (boardId !== state.boardId) return;
   state.restaurants = rows;
-  if (isOwn()) state.myRestaurants = rows;
+  if (isOwn()) state.myRestaurants = [...state.myRestaurants.filter((r) => r.board_id !== boardId), ...rows];
   renderAll();
 }
 
@@ -667,7 +702,7 @@ function putRow(row) {
     if (i >= 0) list[i] = row; else list.push(row);
   };
   if (row.board_id === state.boardId) put(state.restaurants);
-  if (state.me && row.board_id === state.me.board_id && state.myRestaurants !== state.restaurants) put(state.myRestaurants);
+  if (isMemberOf(row.board_id)) put(state.myRestaurants);
 }
 function dropRow(id) {
   state.restaurants = state.restaurants.filter((r) => r.id !== id);
@@ -689,47 +724,73 @@ function renderAll() {
     if (state.me && !settingsData) loadMyComments(); // 打开时还没登录（或者还没加载完），现在登录了
   }
   if ($('#passwordDialog').open && !state.me) closeSheet($('#passwordDialog'));
-  if ($('#listDialog').open && !isOwn()) closeSheet($('#listDialog'));
+  if ($('#listDialog').open && !isLeader()) closeSheet($('#listDialog'));
+  if ($('#groupDialog').open && !state.me) closeSheet($('#groupDialog'));
   if ($('#profileDialog').open) renderProfile();
 }
 
 function renderChrome() {
-  const closed = isClosed();
+  const none = !state.boardId; // 没登录，或者还没有组
   const list = curList();
-  // 左上角：「锐评」+ 现在看的榜单（点一下换榜单）；封闭榜单只有一份，显示它的名字，不用下拉
-  $('#listName').textContent = closed ? boardOf().name : list ? list.name : state.loaded && state.boardId ? T`还没有榜单` : '';
-  $('#listBtn').classList.toggle('fixed', closed);
-  $('#listBtn').setAttribute('aria-disabled', String(closed));
-  if (!$('#listMenu').hidden) closed ? closeListMenu() : renderListMenu();
+  // 左上角：「锐评」+ 现在看的榜单（点一下换榜单）
+  $('#listName').textContent = list ? list.name : state.loaded && !none ? T`还没有榜单` : '';
+  $('#listBtn').classList.toggle('fixed', none);
+  $('#listBtn').setAttribute('aria-disabled', String(none));
+  if (!$('#listMenu').hidden) none ? closeListMenu() : renderListMenu();
   $$('#styleSeg [data-style]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.style === ratingStyle)));
   const me = state.me;
   setHtml($('#authBtn'), me
     ? `${avatarHtml(me, 'ava-xs')}<span class="auth-name">${esc(displayName(me))}</span>`
     : esc(ALLOW_SIGNUP ? T`登录 / 注册` : T`登录`));
-  $('#editBtn').hidden = !canEdit();
-  // 看的不是自己的库（访客、别人的链接、好友下拉框、世间万物）：顶上写「谁的榜单」；自己的不写
-  const other = !!state.boardId && !isOwn();
-  $('#ownerBar').hidden = !other;
-  if (other) {
-    // 头像点一下，看这个人（在这份榜单里）的统计
-    setHtml($('#ownerAvatars'), membersOf().map((p) => `<button type="button" class="owner-ava" data-profile="${esc(p.id)}"`
-      + ` aria-label="${T`看 ${esc(displayName(p))} 的统计`}" title="${esc(displayName(p))}">${avatarHtml(p)}</button>`).join(''));
-    $('#ownerName').textContent = owners();
-    $('#ownerSuffix').textContent = closed ? '' : T` 的榜单`;
-    $('#ownerLock').hidden = !closed;
-    $('#backMine').hidden = !me;
+  $('#editBtn').hidden = !canEdit() || !list;
+  // 榜单上面：组员的头像（点一下看统计，组长的戴皇冠）、组名、组员的名字；右边是「我的主页」，自己的组还有「管理 / 成员」
+  // （主页：头像和「谁的主页」，没有榜单，也就不用切换样式）
+  const visit = profileOf(state.visit);
+  $('#ownerBar').hidden = none && !visit;
+  $('#listHead').hidden = !!visit;
+  // 回自己主页的按钮。手机底部有「主页」，所以自己的组里只在电脑上显示（.desk）
+  $('#backMine').hidden = visit === me;
+  $('#backMine').classList.toggle('desk', isOwn());
+  // 加号：在主页上是创建组，在组里是添加标签
+  const plus = visit ? T`创建组` : T`添加`;
+  $('.tab-add span').textContent = plus;
+  $('.fab').title = plus;
+  $('.fab').setAttribute('aria-label', plus);
+  if (visit) {
+    setHtml($('#ownerAvatars'), avatarHtml(visit));
+    $('#ownerName').textContent = visit === me ? T`我的主页` : T`${displayName(visit)} 的主页`;
+    $('#ownerPeople').textContent = '';
+    $('#ownerLock').hidden = true;
+    $('#groupBtn').hidden = true;
   }
-  // 好友下拉框：不止一份榜单时就显示（没登录的访客也能用，同样只能看）
-  $('#friendsWrap').hidden = allBoards().length < 2;
+  if (!none) {
+    const people = membersOf();
+    const leader = boardOf().leader_id;
+    const names = people.map(displayName).join(T`、`);
+    setHtml($('#ownerAvatars'), people.slice(0, 4).map((p) => `<button type="button" class="owner-ava" data-profile="${esc(p.id)}"`
+      + ` aria-label="${T`看 ${esc(displayName(p))} 的统计`}" title="${esc(displayName(p))}${p.id === leader ? ` · ${T`组长`}` : ''}">${avatarHtml(p)}${p.id === leader ? CROWN_ICON : ''}</button>`).join('')
+      + (people.length > 4 ? `<span class="owner-more">+${people.length - 4}</span>` : ''));
+    $('#ownerName').textContent = boardTitle();
+    $('#ownerPeople').textContent = names === boardTitle() ? '' : names; // 一个人的组，组名就是 TA 的名字：不重复写
+    $('#ownerLock').hidden = !isClosed();
+    $('#groupBtn').hidden = !isOwn();
+    $('#groupBtn').textContent = isLeader() ? T`管理` : T`成员`;
+  }
+  // 「组」下拉框和「好友」按钮；有人邀请进组、申请加好友时，各自的按钮和「设置」上有个小红点
+  $('#friendsWrap').hidden = !me;
+  $('#peopleBtn').hidden = !me;
+  $('#friendsBtn').classList.toggle('has-dot', myInvites().length > 0);
+  $('#peopleBtn').classList.toggle('has-dot', incoming().length > 0);
+  document.body.classList.toggle('has-news', incoming().length + myInvites().length > 0);
   if (!$('#friendsMenu').hidden) renderFriendsMenu();
 }
 
-/* ---------- 左上角的榜单下拉框：这个库的所有榜单；自己的库最下面是「添加榜单」 ---------- */
+/* ---------- 左上角的榜单下拉框：这个组的所有榜单；组长最下面是「添加榜单」 ---------- */
 function renderListMenu() {
   const lists = listsOf(state.boardId);
   const items = lists.map((l) => `<button type="button" role="menuitemradio" aria-checked="${l.id === listId}" data-list="${esc(l.id)}">`
     + `<span class="mi-name">${esc(l.name)}</span></button>`).join('');
-  const add = isOwn()
+  const add = isLeader()
     ? `${lists.length ? '<div class="menu-sep" role="separator"></div>' : ''}<button type="button" role="menuitem" class="menu-add" data-act="list-add"><span>${T`＋ 添加榜单`}</span></button>`
     : '';
   $('#listMenu').innerHTML = items + add || `<p class="menu-empty">${T`还没有榜单`}</p>`;
@@ -737,7 +798,7 @@ function renderListMenu() {
 
 function toggleListMenu(e) {
   e.stopPropagation();
-  if (isClosed()) return;
+  if (!state.boardId) return;
   const menu = $('#listMenu');
   if (menu.hidden) renderListMenu();
   menu.hidden = !menu.hidden;
@@ -762,18 +823,15 @@ function chooseList(id) {
   animateBoard();
 }
 
-/* ---------- 好友下拉框：所有人的榜单，点一下去看（只能看，不能改）；世间万物只有成员看得到 ---------- */
+/* ---------- 组下拉框：自己在的组（好友的组在好友页里，点好友右边的「N 个组」展开） ---------- */
 function renderFriendsMenu() {
-  const mine = state.me?.board_id;
-  const order = (b) => (b.id === mine ? 0 : b.closed ? 1 : 2); // 自己的放最上面，然后是封闭榜单
-  const boards = allBoards().sort((a, b) => order(a) - order(b));
-  $('#friendsMenu').innerHTML = boards.map((b) => {
-    const label = b.id === mine ? T`我的榜单` : b.closed ? boardOf(b.id).name : b.members.map(displayName).join(' & ');
-    const avas = b.members.slice(0, 4).map((p) => avatarHtml(p, 'ava-xs')).join('');
-    return `<button type="button" role="menuitemradio" aria-checked="${b.id === state.boardId}" data-go-board="${esc(b.id)}">`
-      + `<span class="fm-who"><span class="fm-avas">${avas}</span>`
-      + `<span class="fm-name">${esc(label)}</span>${b.closed ? LOCK_ICON : ''}</span></button>`;
-  }).join('');
+  const row = (b) => `<button type="button" role="menuitemradio" aria-checked="${b.id === state.boardId}" data-go-board="${esc(b.id)}">`
+    + `<span class="fm-who"><span class="fm-avas">${membersOf(b.id).slice(0, 3).map((p) => avatarHtml(p, 'ava-xs')).join('')}</span>`
+    + `<span class="fm-name">${esc(b.name)}</span>${b.closed ? LOCK_ICON : ''}</span></button>`;
+  const link = (act, label, n) => `<button type="button" role="menuitem" class="menu-add" data-act="${act}"><span>${label}</span>${n ? `<span class="badge">${n}</span>` : ''}</button>`;
+  const mine = myBoards();
+  $('#friendsMenu').innerHTML = (mine.length ? `<p class="menu-head">${T`我的组`}</p>${mine.map(row).join('')}<div class="menu-sep" role="separator"></div>` : '')
+    + link('groups', T`管理组`, myInvites().length);
 }
 
 function toggleFriendsMenu(e) {
@@ -810,23 +868,65 @@ function matches(r, q) {
 // 搜索词（编辑模式里不搜索）
 const searchQuery = () => (editing ? '' : $('#search').value.trim().toLowerCase());
 
+// 我当组长的组，名字前面加一颗星
+const starHtml = (b) => (isLeader(b.id) ? `<span class="star" role="img" aria-label="${T`我的组`}" title="${T`我的组`}">${STAR_ICON}</span>` : '');
+
+// 主页上没有自己建的开放组：中文随机说一句。每去看一次换一句，停在这一页的时候不变
+const MORSE = '_. ___ _ .... .. _. __.'; // Nothing 的摩斯电码
+const NOTHING_HERE = ['来也空空去也空空', '这个人很懒，也许', MORSE, '你被拉黑了（骗你的', '这貌似啥也没有', '就这样吧', '这曾经也许有点什么'];
+let nothingHere = { visit: null, text: '' };
+function nothingText() {
+  if (LANG === 'en') return T`这里貌似啥也没有`;
+  if (nothingHere.visit !== state.visit) nothingHere = { visit: state.visit, text: pick(NOTHING_HERE.filter((x) => x !== nothingHere.text)) };
+  return nothingHere.text;
+}
+
+/* ---------- 主页：一个人的所有开放组（自己的、好友的都是这一页） ----------
+   先是 TA 创建的（当组长的），然后是加入的；同一种的先建的在前。没创建过的，上面放大显示一句话 */
+function homeHtml(userId) {
+  const led = (b) => b.leader_id === userId;
+  const mine = userId === state.me?.id;
+  const groups = openGroupsOf(userId).sort(byCreated);
+  // 在别人的主页上：我当组长的有颗星，我也在的写「已加入」
+  const card = (b) => `<button type="button" class="home-card" data-go-board="${esc(b.id)}">
+      <span class="fm-avas">${membersOf(b.id).slice(0, 3).map((p) => avatarHtml(p)).join('')}</span>
+      <span class="home-text"><span class="home-name">${mine ? '' : starHtml(b)}<span>${esc(b.name)}</span></span>
+        <span class="muted small">${!mine && isMemberOf(b.id) ? `${T`已加入`} · ` : ''}${led(b) ? T`组长` : T`组员`} · ${T`${membersOf(b.id).length} 人`}</span></span>${CHEVRON}</button>`;
+  const part = (title, list) => (list.length ? `<h3 class="home-head">${title}</h3><div class="home-list">${list.map(card).join('')}</div>` : '');
+  const text = groups.some(led) ? '' : nothingText();
+  // 自己一个组都没有：告诉 TA 怎么开始
+  const start = mine && !myBoards().length ? `<p class="empty-note">${T`你还没有组。榜单都放在组里：自己建一个（可以只有你一个人），或者等好友邀请你`}</p>
+      <div class="note-btns"><button type="button" class="primary" data-act="group-new">${T`创建组`}</button><button type="button" class="ghost" data-act="friends">${T`加好友`}</button></div>` : '';
+  return `<div class="board-note">${text ? `<p class="nothing${text === MORSE ? ' morse' : ''}">${esc(text)}</p>` : ''}`
+    + `${part(T`创建的组`, groups.filter(led))}${part(T`加入的组`, groups.filter((b) => !led(b)))}${start}</div>`;
+}
+
 // force = 就算内容没变也重新画（拖完标签以后，把拖的时候动过的元素还原）
 function renderBoard(force = false) {
   const board = $('#board');
   const pool = $('#pool');
   // 没有榜单可画：只写一句话
-  const note = (text) => {
-    setHtml(board, `<p class="empty-note board-note">${esc(text)}</p>`);
+  const note = (text, buttons = '') => {
+    setHtml(board, `<div class="board-note"><p class="empty-note">${esc(text)}</p>${buttons ? `<div class="note-btns">${buttons}</div>` : ''}</div>`);
     setHtml(pool, '');
     $('#stats').textContent = '';
   };
   if (!state.loaded) return note(T`加载中…`);
   if (state.loadError) return note(T`加载失败：${state.loadError}`);
+  const go = (act, label, kind) => `<button type="button" class="${kind}" data-act="${act}">${label}</button>`;
+  if (!state.user) return note(T`登录以后才能看榜单，只有好友之间看得到`, go('login', ALLOW_SIGNUP ? T`登录 / 注册` : T`登录`, 'primary'));
+  if (state.visit) {
+    setHtml(board, homeHtml(state.visit));
+    setHtml(pool, '');
+    $('#stats').textContent = '';
+    return;
+  }
+  if (!state.boardId) return note(T`没找到你的用户资料，请确认已经运行了最新的 schema.sql`);
   const list = curList();
   pool.hidden = !list;
   if (!list) {
     $('#searchInfo').textContent = '';
-    return note(isOwn() ? T`还没有榜单：点左上角的「锐评」，添加一份` : T`这里还没有榜单`);
+    return note(isLeader() ? T`还没有榜单：点左上角的「锐评」，添加一份` : T`这里还没有榜单`);
   }
   const isEdit = !!editing;
   const q = searchQuery();
@@ -870,7 +970,7 @@ function renderBoard(force = false) {
 
   $('#searchInfo').textContent = q ? (shown.length ? T`找到 ${shown.length} 个` : T`没找到`) : '';
   const waitingAll = all.filter((r) => r.level == null).length;
-  const where = isClosed() ? boardOf().name : `${owners() ? T`${owners()} 的排行 · ` : ''}${list.name}`;
+  const where = `${boardTitle()} · ${list.name}`;
   $('#stats').textContent = T`${where} · 已排 ${all.length - waitingAll} 个 · 待评 ${waitingAll} 个`;
 }
 
@@ -941,7 +1041,7 @@ function renderDetail() {
   const details = (r.details || []).length
     ? `<div class="d-details">${r.details.map((d) => `<p>${esc(d)}</p>`).join('')}</div>`
     : `<p class="d-details muted small">${T`还没有写细节`}</p>`;
-  const meta = T`由 ${esc(nameOf(r.created_by))} 添加 · ${r.level ? T`由 ${esc(nameOf(r.ranked_by))} 排序（${esc(levelLabel(r.level, 'tier'))} / ${LETTERS[r.level]} / ${r.level}）` : T`还没排序`}`;
+  const meta = T`由 ${esc(nameHere(r.created_by))} 添加 · ${r.level ? T`由 ${esc(nameHere(r.ranked_by))} 排序（${esc(levelLabel(r.level, 'tier'))} / ${LETTERS[r.level]} / ${r.level}）` : T`还没排序`}`;
   const actions = canEdit()
     ? `<div class="d-actions">
         <button type="button" class="ghost small-btn" data-act="edit">${T`编辑`}</button>
@@ -1252,7 +1352,7 @@ function setupCarousel(root, r, { counter = null, first = 0, onTap = null } = {}
    点「完成」时还没传完就等它传完。没保存就关掉的话，刚传上去的图会删掉。 */
 function openEditor(r = null) {
   if (!state.me) return openAuth('login', T`登录后才能添加`);
-  if (!canEdit()) return toast(T`这是 ${owners()} 的榜单，回到自己的榜单才能添加`, true);
+  if (!canEdit()) return toast(T`这里只能看，回到自己的组才能添加`, true);
   const list = r ? state.lists.find((l) => l.id === r.list_id) : curList();
   if (!list) return toast(T`还没有榜单：点左上角的「锐评」添加一份`, true);
   if (form && !form.saved) discardUploads(form);
@@ -1266,7 +1366,7 @@ function openEditor(r = null) {
     removed: [],
     saved: false,
   };
-  $('#editTitle').textContent = r ? T`编辑` : T`添加到 ${isClosed() ? boardOf().name : list.name}`;
+  $('#editTitle').textContent = r ? T`编辑` : T`添加到 ${list.name}`;
   $('#editSubmit').textContent = T`完成`;
   const f = $('#editForm');
   f.reset();
@@ -1729,12 +1829,11 @@ function retryPhoto(key) {
   pumpUploads(form);
 }
 
-// 删图片文件：如果还有别的标签在用（比如解绑后对方那份复制品），就留着
+// 删图片文件：如果还有别的标签在用（比如以前解绑时对方那份复制品），就留着
 async function removePhotoFiles(photos) {
   for (const p of photos) {
     try {
-      const users = await must(sb.from('restaurants').select('id').contains('photos', JSON.stringify([{ src: p.src }])));
-      if (users.length) continue;
+      if (await must(sb.rpc('photo_used', { src: p.src }))) continue;
       await sb.storage.from(BUCKET).remove([p.src, p.thumb].filter(Boolean));
     } catch (e) {
       console.warn('删除图片文件失败', e);
@@ -1925,7 +2024,7 @@ async function enterEdit() {
   if (!canEdit() || editing) return;
   closeAllSheets();
   closeMenus();
-  await refreshRestaurants().catch((e) => console.warn(e)); // 先拿最新的待评区（另一个人可能刚加了）
+  await refreshRestaurants().catch((e) => console.warn(e)); // 先拿最新的待评区（别的组员可能刚加了）
   if (!canEdit()) return;
   const ids = poolItems().map((r) => r.id);
   editing = { ids, pending: new Map(ids.map((id) => [id, null])) };
@@ -1950,7 +2049,8 @@ async function finishEdit() {
   await busy($('#doneBtn'), async () => {
     const n = await must(sb.rpc('save_ranking', { items }));
     exitEdit();
-    toast(n < items.length ? T`保存了 ${n} 个（有 ${items.length - n} 个刚被删掉了）` : T`排好了 ${n} 个`);
+    // 几个人同时在排：先保存的算数，别人已经排好的不会被盖掉
+    toast(n < items.length ? T`保存了 ${n} 个。另外 ${items.length - n} 个刚被别人先排好或者删掉了，以先保存的为准` : T`排好了 ${n} 个`);
     await refreshRestaurants();
     animateBoard();
   });
@@ -2164,8 +2264,7 @@ function checkUsername() {
 }
 
 async function usernameTaken(u) {
-  const rows = await must(sb.from('profiles').select('id').eq('username', u).limit(1));
-  return rows.length > 0;
+  return must(sb.rpc('username_taken', { user_name: u }));
 }
 
 function checkPasswordMatch() {
@@ -2190,25 +2289,22 @@ async function submitAuth(e) {
     try {
       if (authMode === 'signup') {
         if (await usernameTaken(username)) { msg.textContent = T`这个用户名已经有人用了，换一个吧`; return; }
-        afterLogin = true;
         const data = await must(sb.auth.signUp({ email: emailOf(username), password, options: { data: { username } } }));
-        if (!data.session) { afterLogin = false; msg.textContent = T`注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email`; return; }
+        if (!data.session) { msg.textContent = T`注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email`; return; }
         toast(T`注册成功，欢迎 ${username}`);
       } else {
-        afterLogin = true;
         await must(sb.auth.signInWithPassword({ email: emailOf(username), password }));
         toast(T`欢迎回来，${username}`);
       }
       f.reset();
       closeSheet($('#authDialog'));
     } catch (err) {
-      afterLogin = false;
       msg.textContent = errMsg(err);
     }
   });
 }
 
-/* ---------- 账户（点右上角的自己）：头像、昵称、统计、我的链接 ---------- */
+/* ---------- 账户（点右上角的自己）：头像、昵称、统计、我的好友链接 ---------- */
 function openAccount() {
   if (!state.me) return openAuth('login');
   closeAllSheets();
@@ -2219,24 +2315,23 @@ function openAccount() {
 
 const CAMERA_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 5.5h2.2l1.1-1.7h4.4l1.1 1.7h2.2v7h-11z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="8" cy="8.9" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
 
-// 某个人的统计：在一个库（rows）里，TA 添加了几个（多份榜单的话分开写）、排了几个
-function statsHtml(rows, p, { lists = [], rankedLabel = T`TA 排过的`, totalLabel = T`一共添加过的` } = {}) {
+// 某个人的统计：在 rows 里，TA 添加了几个（有好几份榜单、好几个组的话分开写：parts）、排了几个
+function statsHtml(rows, p, { parts = [], rankedLabel = T`TA 排过的`, totalLabel = T`一共添加过的` } = {}) {
   const added = rows.filter((r) => r.created_by === p.id);
-  const perList = lists.length > 1
-    ? lists.map((l) => `<span>${esc(l.name)}</span><b>${added.filter((r) => r.list_id === l.id).length}</b>`).join('')
+  const perPart = parts.length > 1
+    ? parts.map((x) => `<span>${esc(x.name)}</span><b>${added.filter((r) => r.list_id === x.id || r.board_id === x.id).length}</b>`).join('')
     : '';
   const ranked = rows.filter((r) => r.ranked_by === p.id).length;
   return `<div class="acct-stats">
       <div class="big">${added.length}</div>
       <div class="muted small">${esc(totalLabel)}</div>
-      <div class="rows">${perList}<span>${esc(rankedLabel)}</span><b>${ranked}</b></div>
+      <div class="rows">${perPart}<span>${esc(rankedLabel)}</span><b>${ranked}</b></div>
     </div>`;
 }
 
 function renderAccount() {
   const me = state.me;
   const typed = $('#renameForm')?.elements.nick.value; // 正在改昵称时重新画，别把已经打的字弄丢
-  const others = partners();
   const nameRow = renaming
     ? `<form class="rename" id="renameForm" novalidate>
         <input name="nick" maxlength="${MAX_NICK}" value="${esc(typed ?? me.nickname ?? '')}" placeholder="${esc(me.username)}"
@@ -2259,18 +2354,19 @@ function renderAccount() {
       </div>
       <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>
-    ${statsHtml(state.myRestaurants, me, { lists: listsOf(me.board_id), rankedLabel: T`我排过的` })}
+    ${statsHtml(state.myRestaurants, me, { parts: myBoards(), rankedLabel: T`我排过的` })}
     <div class="acct-link">
       <div class="acct-link-main">
-        <p class="muted small">${T`我的链接（到此一游Oo）：`}</p>
+        <p class="muted small">${T`我的好友链接（到此一游Oo）`}</p>
         <p class="url" id="myLink">${esc(myLink())}</p>
       </div>
       <button type="button" class="ghost small-btn" data-act="copylink">${T`复制`}</button>
     </div>
-    <p class="acct-foot">${others.length ? T`和 ${esc(others.map(displayName).join(T`、`))} 共用一个榜单` : T`没有和其他人绑定`}</p>`;
+    <button type="button" class="ghost block" data-go-user="${esc(me.id)}">${T`我的主页`}</button>
+    <p class="acct-foot">${T`${friends().length} 位好友`} · ${T`${myBoards().length} 个组`}</p>`;
 }
 
-/* ---------- 别人的统计：点「xxx 的榜单」（或世间万物）旁边的头像，看 TA 在这份榜单里的统计 ---------- */
+/* ---------- 组员的统计：点组名旁边的头像，看 TA 在这个组里的统计 ---------- */
 function openProfile(id) {
   if (!profileOf(id)) return;
   closeAllSheets();
@@ -2279,19 +2375,25 @@ function openProfile(id) {
   openSheet($('#profileDialog'));
 }
 
+// 卡片上写着是不是好友；还不是的可以直接加（对方关闭了好友申请的话不行）
+function addFriendHtml(p) {
+  if (p.id === state.me?.id) return '';
+  const note = (text) => `<p class="acct-add muted small">${text}</p>`;
+  const button = (act, label) => `<button type="button" class="primary block acct-add" data-act="${act}" data-id="${esc(p.id)}">${label}</button>`;
+  if (friendIds().includes(p.id)) return note(T`已添加`);
+  if (askedMe(p.id)) return button('fr-accept', T`同意好友申请`);
+  if (outgoing().some((r) => r.to_user === p.id)) return note(T`已发送好友申请`);
+  return p.accept_requests ? button('fr-add', T`加为好友`) : note(T`${esc(displayName(p))} 关闭了好友申请`);
+}
+
 function renderProfile() {
   const p = profileOf(profileId);
-  // 只有正在看的这份榜单里的人才有统计（世间万物的统计只有成员能看到：别人根本进不来）
   if (!p || !membersOf().some((m) => m.id === p.id)) { closeSheet($('#profileDialog')); return; }
-  const closed = isClosed();
-  const partnersOf = state.profiles.filter((x) => x.board_id === p.board_id && x.id !== p.id);
-  const foot = closed
-    ? T`${esc(boardOf().name)}的成员：${esc(membersOf().map(displayName).join(T`、`))}`
-    : partnersOf.length ? T`和 ${esc(partnersOf.map(displayName).join(T`、`))} 共用这份榜单` : T`没有和其他人绑定`;
+  const role = boardOf().leader_id === p.id ? T`组长` : LANG === 'en' ? 'Member' : '成员';
   $('#profileBody').innerHTML = `
     <div class="sheet-head">
       <div class="acct-head">
-        ${avatarHtml(p, 'ava-lg')}
+        <button type="button" class="avatar-btn view" data-act="avatar-view" data-id="${esc(p.id)}" aria-label="${T`查看大图`}" title="${T`查看大图`}">${avatarHtml(p, 'ava-lg')}</button>
         <div class="acct-names">
           <div class="acct-name"><h2 id="profileName">${esc(displayName(p))}</h2></div>
           <p class="muted small">${T`用户名 ${esc(p.username)}`}</p>
@@ -2300,10 +2402,20 @@ function renderProfile() {
       <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>
     ${statsHtml(state.restaurants, p, {
-    lists: listsOf(state.boardId),
-    totalLabel: closed ? T`在${boardOf().name}里添加过的` : T`一共添加过的`,
+    parts: listsOf(state.boardId),
+    totalLabel: T`在「${boardOf().name}」里添加过的`,
   })}
-    <p class="acct-foot">${foot}</p>`;
+    ${addFriendHtml(p)}
+    <p class="acct-foot">${role}</p>`;
+}
+
+// 点卡片上的头像看大图；没换过头像的，就把名字的第一个字放大
+function openAvatar(id) {
+  const p = profileOf(id);
+  if (!p) return;
+  $('#viewerBody').innerHTML = `<div class="viewer-ava" data-close>${avatarHtml(p, `ava-xl${p.avatar ? ' full' : ''}`)}</div>`
+    + `<button type="button" class="icon-btn viewer-close" data-close aria-label="${T`关闭大图`}">×</button>`;
+  openSheet($('#photoViewer'));
 }
 
 /* ---------- 昵称 ---------- */
@@ -2383,7 +2495,7 @@ async function changeAvatar(file) {
   });
 }
 
-// 复制「我的链接」。有些 App 里的浏览器不让网页直接复制，那就把链接选中，让人自己长按复制
+// 复制「我的好友链接」。有些 App 里的浏览器不让网页直接复制，那就把链接选中，让人自己长按复制
 async function copyLink() {
   if (!state.me) return;
   try {
@@ -2448,23 +2560,29 @@ async function submitPassword(e) {
   });
 }
 
-/* ---------- 设置（右下角）：语言、编辑榜单、管理评论、改密码、导出备份、解绑、退出登录 ----------
-   一个弹窗里分三页：main（目录）、lists（编辑榜单）、comments（管理评论），点一下滑进下一页，‹ 返回。
+/* ---------- 设置（右下角）：语言、好友、组、管理评论、改密码、导出备份、退出登录 ----------
+   一个弹窗里分好几页：main 是目录，点一下滑进下一页，‹ 返回。
    没登录的访客也能打开，只有语言和登录 */
 function openSettings(view = 'main') {
   closeMenus();
   settingsView = view;
   listEditing = null;
+  addErr = '';
   renderSettings();
   openSheet($('#settingsDialog'));
   $('#settingsDialog').scrollTop = 0;
   loadMyComments(); // 在后台拿自己写过的评论（目录上显示条数）
 }
 
+const viewDepth = (view) => ({ main: 0, group: 2, invite: 3 }[view] ?? 1);
 function setSettingsView(view) {
-  const back = view === 'main';
+  const back = viewDepth(view) < viewDepth(settingsView);
   settingsView = view;
+  kicking = null;
   listEditing = null;
+  openFriend = null;
+  remarkOf = null;
+  addErr = '';
   if (settingsData) { settingsData.editingId = null; }
   renderSettings();
   $('#settingsDialog').scrollTop = 0;
@@ -2473,23 +2591,40 @@ function setSettingsView(view) {
 
 function renderSettings() {
   const body = $('#settingsBody');
-  if (!state.me) { body.innerHTML = settingsGuestHtml(); return; }
+  if (!state.me) { body.classList.remove('fit'); body.innerHTML = settingsGuestHtml(); return; }
   // 正在打字的时候重新画，别把字弄丢
   const typedList = $('#listRenameForm')?.elements.name.value;
   if (listEditing && typedList != null) listEditing.text = typedList;
-  const typedNew = $('#listAddForm')?.elements.name.value;
+  const typed = new Map($$('[data-keep]', body).map((el) => [el.dataset.keep, el.value]));
+  const focused = document.activeElement?.dataset?.keep;
+  const scrolled = $('.set-scroll', body)?.scrollTop || 0;
+  closeFriendMenu();
+  if (['group', 'invite'].includes(settingsView) && !(isMemberOf(settingsGroup) && boardOf(settingsGroup))) settingsView = 'groups'; // 退出、解散了
+  if (settingsView === 'invite' && !isLeader(settingsGroup)) settingsView = 'group';
   const typedCm = $('#cmEditForm')?.elements.body.value;
   if (settingsData?.editingId && typedCm != null) settingsData.editText = typedCm;
-  if (settingsView === 'lists') body.innerHTML = settingsListsHtml(typedNew || '');
+  body.classList.toggle('fit', settingsView === 'friends');
+  if (settingsView === 'friends') body.innerHTML = settingsFriendsHtml();
+  else if (settingsView === 'groups') body.innerHTML = settingsGroupsHtml();
+  else if (settingsView === 'group') body.innerHTML = settingsGroupHtml();
+  else if (settingsView === 'invite') body.innerHTML = settingsInviteHtml();
   else if (settingsView === 'comments') body.innerHTML = settingsCommentsHtml();
   else if (settingsView === 'photos') body.innerHTML = settingsPhotosHtml();
   else if (settingsView === 'backup') body.innerHTML = settingsBackupHtml();
   else body.innerHTML = settingsMainHtml();
+  $$('[data-keep]', body).forEach((el) => {
+    if (!typed.has(el.dataset.keep)) return;
+    el.value = typed.get(el.dataset.keep);
+    if (el.dataset.keep === focused) el.focus({ preventScroll: true });
+  });
+  filterInvite();
+  if (scrolled && $('.set-scroll', body)) $('.set-scroll', body).scrollTop = scrolled;
 }
 
-function settingsHead(title, back = true) {
+// back = 左上角「‹」回到哪一页；false = 没有
+function settingsHead(title, back = 'main') {
   return `<div class="sheet-head set-head">
-      ${back ? `<button type="button" class="back-btn" data-act="set-back">${BACK_ICON}<span>${T`设置`}</span></button>` : ''}
+      ${back ? `<button type="button" class="back-btn" data-act="set-back" data-view="${back}">${BACK_ICON}<span>${{ groups: T`我的组`, group: T`管理` }[back] || T`设置`}</span></button>` : ''}
       <h2 id="settingsTitle">${esc(title)}</h2>
       <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>`;
@@ -2511,22 +2646,25 @@ function settingsGuestHtml() {
     <div class="set-list">
       <button type="button" class="set-row" data-act="login"><span class="set-name">${ALLOW_SIGNUP ? T`登录 / 注册` : T`登录`}</span>${CHEVRON}</button>
     </div>
-    <p class="set-note">${T`登录后，这里还可以编辑榜单、管理评论、改密码、导出备份。`}</p>`;
+    <p class="set-note">${T`登录后，这里还可以加好友、管理组和评论、改密码、导出备份。`}</p>`;
 }
 
 function settingsMainHtml() {
   const me = state.me;
-  const lists = listsOf(me.board_id);
-  const others = partners();
+  const badge = (k) => (k ? `<span class="badge">${k}</span>` : '');
   const n = settingsData && !settingsData.loading && !settingsData.error ? T`${settingsData.mine.length} 条` : '';
   return `${settingsHead(T`设置`, false)}
     ${langRowHtml()}
-    <p class="set-group">${T`榜单`}</p>
+    <p class="set-group">${T`好友和组`}</p>
     <div class="set-list">
-      <button type="button" class="set-row" data-act="set-lists"><span class="set-name">${T`编辑榜单`}</span>`
-      + `<span class="set-val">${esc(lists.map((l) => l.name).join(T`、`) || T`还没有`)}</span>${CHEVRON}</button>
+      <button type="button" class="set-row" data-act="set-friends"><span class="set-name">${T`好友`}</span>${badge(incoming().length)}`
+      + `<span class="set-val">${T`${friends().length} 位好友`}</span>${CHEVRON}</button>
+      <button type="button" class="set-row" data-act="set-groups"><span class="set-name">${T`我的组`}</span>${badge(myInvites().length)}`
+      + `<span class="set-val">${T`${myBoards().length} 个组`}</span>${CHEVRON}</button>
+      ${onOffRow('fr-requests', me.accept_requests, T`好友申请`)}
     </div>
-    <p class="set-group">${T`留言`}</p>
+    ${me.accept_requests ? '' : `<p class="set-note">${T`别人搜不到你的用户名，同组的人也不能加你为好友。已经是好友的不受影响。`}</p>`}
+    <p class="set-group">${T`管理`}</p>
     <div class="set-list">
       <button type="button" class="set-row" data-act="set-comments"><span class="set-name">${T`管理评论`}</span><span class="set-val">${n}</span>${CHEVRON}</button>
     </div>
@@ -2538,16 +2676,304 @@ function settingsMainHtml() {
     <div class="set-list">
       <button type="button" class="set-row" data-act="password"><span class="set-name">${T`改密码`}</span>${CHEVRON}</button>
       <button type="button" class="set-row" data-act="set-backup"><span class="set-name">${T`导出备份`}</span><span class="set-val">${T`文字资料，或连图片一起打包`}</span>${CHEVRON}</button>
-      ${others.length ? `<button type="button" class="set-row" data-act="unbind"><span class="set-name">${T`取消和 ${esc(others.map(displayName).join(T`、`))} 的绑定`}</span></button>` : ''}
       <button type="button" class="set-row danger-row" data-act="logout"><span class="set-name">${T`退出登录`}</span></button>
     </div>
     <p class="set-foot">${T`登录的账号：${esc(me.username)}`}</p>`;
 }
 
-function settingsListsHtml(typedNew = '') {
-  const lists = listsOf(state.me.board_id);
+/* ---------- 设置 → 好友 ----------
+   用用户名发好友申请，对方同意以后才是好友；一个人删除，两边都没有了 */
+// 名字后面放不下用户名的话，用户名整个不显示（样式里做的）
+const personHtml = (p, tag = '') => `<span class="set-who">${avatarHtml(p, 'ava-xs')}<span class="who-text"><span class="who-name">${esc(displayName(p))}</span>`
+  + `<span class="muted small who-id">${p ? `@${esc(p.username)}` : ''}</span></span>${tag ? `<span class="who-tag">${tag}</span>` : ''}</span>`;
+const rowHtml = (who, buttons = '') => `<div class="set-row static">${who}${buttons}</div>`;
+const actBtn = (act, id, label, kind = 'ghost') => `<button type="button" class="${kind} small-btn" data-act="${act}" data-id="${esc(id)}">${label}</button>`;
+
+let openFriend = null; // 展开了谁的组
+let remarkOf = null; // 正在给谁写备注
+
+// 加好友找不到人、加了自己：在输入框下面用红框提示，中文随机说一句
+const NO_SUCH_USER = ['锟斤拷', '异次元用户？', '打错了吧你', '复制>手打>瞎打'];
+const THATS_YOU = ['找不到另一个自己', '我', '你和自己还没成为朋友吗？', '你迷失自我了吗？'];
+let addErr = ''; // 现在显示的那一句
+function addErrOf(e) {
+  const lines = /^找不到这个用户名/.test(e.message) ? NO_SUCH_USER : /^不能加自己/.test(e.message) ? THATS_YOU : null;
+  if (!lines) return '';
+  return LANG === 'en' ? errMsg(e) : pick(lines.filter((x) => x !== addErr)); // 不连着说同一句
+}
+function showAddErr(text) {
+  addErr = text;
+  const box = $('#friendAddErr');
+  if (!box) return;
+  box.textContent = text;
+  box.hidden = !text;
+}
+
+// 一个好友：点头像和名字去 TA 的主页，点「N 个组」展开 TA 的开放组，三个点里是备注和删除
+function friendHtml(p) {
+  const open = openFriend === p.id;
+  const theirs = openGroupsOf(p.id);
+  const name = esc(displayName(p));
+  const count = T`${theirs.length} 个组`;
+  const row = `<div class="set-row static"><button type="button" class="who-btn" data-go-user="${esc(p.id)}" title="${T`去看 ${name} 的主页`}">${personHtml(p)}</button>`
+    + `<button type="button" class="fr-open" data-act="fr-open" data-id="${esc(p.id)}" aria-expanded="${open}" aria-label="${T`${name} 的组`} · ${count}">${count}${CARET_ICON}</button>`
+    + `<button type="button" class="icon-btn row-btn" data-act="fr-more" data-id="${esc(p.id)}" aria-haspopup="menu" aria-label="${T`更多`}">${DOTS_ICON}</button></div>`;
+  const form = remarkOf === p.id ? `<form class="set-row set-edit" id="remarkForm" data-id="${esc(p.id)}" novalidate>
+        <input name="name" data-keep="remark-${esc(p.id)}" maxlength="${MAX_NICK}" value="${esc(state.remarks.get(p.id) || '')}" placeholder="${esc(ownName(p))}" aria-label="${T`备注`}" autocomplete="off" enterkeyhint="done">
+        <button type="submit" class="primary small-btn" id="remarkSubmit">${T`保存`}</button>
+        <button type="button" class="ghost small-btn" data-act="fr-remark-cancel">${T`取消`}</button>
+      </form>` : '';
+  if (!open) return row + form;
+  const groups = theirs.map((b) => `<button type="button" class="set-row" data-go-board="${esc(b.id)}">
+        ${starHtml(b)}<span class="set-name">${esc(b.name)}</span>
+        <span class="set-val">${isMemberOf(b.id) ? `${T`已加入`} · ` : ''}${b.leader_id === p.id ? T`组长` : T`组员`} · ${T`${membersOf(b.id).length} 人`}</span>${CHEVRON}</button>`);
+  return `${row}${form}<div class="fr-groups">${groups.join('') || `<p class="fr-none">${T`空`}</p>`}</div>`;
+}
+
+function toggleFriend(id) {
+  openFriend = openFriend === id ? null : id;
+  renderSettings();
+  $(`.fr-open[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+  $('.fr-groups')?.scrollIntoView({ block: 'nearest' });
+}
+
+// 三个点的菜单：放在弹窗里、按钮下面（下面放不下就放上面），不会被列表的滚动区域挡住
+function openFriendMenu(btn) {
+  const again = $('#friendMenu')?.dataset.id === btn.dataset.id;
+  closeFriendMenu();
+  if (again) return;
+  const { id } = btn.dataset;
+  const dlg = $('#settingsDialog');
+  const menu = document.createElement('div');
+  menu.id = 'friendMenu';
+  menu.className = 'menu';
+  menu.dataset.id = id;
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = `<button type="button" role="menuitem" data-act="fr-remark" data-id="${esc(id)}">${state.remarks.has(id) ? T`修改备注` : T`添加备注`}</button>
+    <button type="button" role="menuitem" class="danger-text" data-act="fr-remove" data-id="${esc(id)}">${T`删除`}</button>`;
+  dlg.append(menu);
+  const b = btn.getBoundingClientRect();
+  const d = dlg.getBoundingClientRect();
+  const up = b.bottom + 4 + menu.offsetHeight > d.bottom - 8;
+  menu.classList.toggle('up', up);
+  menu.style.top = `${dlg.scrollTop + (up ? b.top - 4 - menu.offsetHeight : b.bottom + 4) - d.top}px`;
+  menu.style.right = `${d.right - b.right}px`;
+}
+const closeFriendMenu = () => $('#friendMenu')?.remove();
+
+function startRemark(id) {
+  remarkOf = id;
+  renderSettings();
+  const input = $('#remarkForm input');
+  input.focus({ preventScroll: true });
+  input.select();
+  input.form.scrollIntoView({ block: 'nearest' });
+}
+
+// 备注清空再保存 = 变回 TA 原来的名字
+async function saveRemark(e) {
+  e.preventDefault();
+  const { id } = e.target.dataset;
+  const remark = cleanName(e.target.elements.name.value);
+  await act1($('#remarkSubmit'), async () => {
+    await must(sb.rpc('set_remark', { friend: id, new_remark: remark }));
+    remarkOf = null;
+  }, remark ? T`备注改好了` : T`备注清除了`);
+}
+
+function settingsFriendsHtml() {
+  const section = (title, rows) => (rows.length ? `<p class="set-group">${title}</p><div class="set-list">${rows.join('')}</div>` : '');
+  const list = friends();
+  return `${settingsHead(T`好友`)}
+    <form class="set-add" id="friendAddForm" novalidate>
+      <input name="name" data-keep="friend" maxlength="20" placeholder="${T`对方的用户名`}" aria-label="${T`对方的用户名`}" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="send">
+      <button type="submit" class="primary small-btn" id="friendAddSubmit">${T`发送申请`}</button>
+    </form>
+    <p class="add-err" id="friendAddErr" role="alert"${addErr ? '' : ' hidden'}>${esc(addErr)}</p>
+    <p class="set-note">${T`我的用户名：${esc(state.me.username)}`}</p>
+    <div class="set-scroll">${section(T`想加你为好友`, incoming().map((r) => rowHtml(personHtml(profileOf(r.from_user)),
+    actBtn('fr-accept', r.from_user, T`同意`, 'primary') + actBtn('fr-decline', r.from_user, T`拒绝`))))}
+    ${section(T`等对方同意`, outgoing().map((r) => rowHtml(personHtml(profileOf(r.to_user)), actBtn('fr-cancel', r.to_user, T`撤回`))))}
+    ${section(T`我的好友 · ${list.length}`, list.map(friendHtml))}
+    ${list.length ? '' : `<p class="empty-note">${T`还没有好友`}</p>`}</div>`;
+}
+
+async function sendFriendRequest(e) {
+  e.preventDefault();
+  const input = e.target.elements.name;
+  const name = input.value.trim().toLowerCase().replace(/^@/, '');
+  if (!USERNAME_RE.test(name)) { toast(T`用户名只能用英文字母和数字，3–20 位`, true); return; }
+  await busy($('#friendAddSubmit'), async () => {
+    try {
+      await askFriend(name);
+    } catch (err) {
+      showAddErr(addErrOf(err));
+      if (!addErr) throw err; // 别的错误还是用提示条
+      return;
+    }
+    showAddErr('');
+    const form = $('#friendAddForm'); // 重新加载以后输入框是新的
+    if (form) form.elements.name.value = '';
+  });
+}
+
+async function askFriend(username) {
+  const result = await must(sb.rpc('send_friend_request', { user_name: username }));
+  await loadAll();
+  toast(result === 'friends' ? T`你们现在是好友了` : T`申请发出去了，等对方同意`);
+}
+
+// 好友、组里的各种按钮：做完以后重新加载，再提示一句
+async function act1(btn, fn, done) {
+  await busy(btn, async () => {
+    await fn();
+    await loadAll();
+    if (done) toast(done);
+  });
+}
+
+// 设置里的「好友申请」：关闭以后谁都搜不到、加不了自己（数据库里的 send_friend_request 也会拦）
+function setRequests(btn, on) {
+  if (on === state.me.accept_requests) return;
+  act1(btn, () => must(sb.from('profiles').update({ accept_requests: on }).eq('id', state.me.id)), on ? T`卍！` : T`世界的悲欢与我无关`);
+}
+
+function removeFriend(btn) {
+  const { id } = btn.dataset;
+  // 自己加入了 TA 当组长的组：删好友的时候会一起退出（数据库里的 remove_friend 做的）。其他一起在的组不受影响
+  const together = myBoards().filter((b) => membersOf(b.id).some((p) => p.id === id));
+  const theirs = together.filter((b) => b.leader_id === id).map((b) => b.name);
+  const others = together.filter((b) => b.leader_id !== id).map((b) => b.name);
+  const text = [T`确认删除 @${nameOf(id)}？`];
+  if (theirs.length) text.push(`${T`你已加入他的组：`}\n${theirs.join('\n')}`, T`删除好友会自动退出这些组，但不会删除已添加的内容。`);
+  if (others.length) text.push(T`你们共同存在的组：${others.join(T`、`)}`, T`删除好友不会退出共同的组，但无法再互相查看其他榜单，对方也不会收到提醒。`);
+  if (!together.length) text.push(T`你们当前无共同组。删除后无法互相查看榜单，对方也不会收到提醒。`);
+  if (!confirm(text.join('\n\n'))) return;
+  act1(btn, async () => {
+    await must(sb.rpc('remove_friend', { other: id }));
+    if (state.visit === id) dropLinkParams(); // 正在看 TA 的主页：回到自己的
+  }, T`已删除`);
+}
+
+/* ---------- 设置 → 我的组 ----------
+   每个人最多当 3 个组的组长，一个组最多 7 个人。组长管名字、开放 / 封闭、榜单和成员；组员能添加、排序 */
+let settingsGroup = null; // 正在看哪个组的设置
+let kicking = null; // 正要踢谁（先选留不留 TA 添加的东西）
+
+const ledCount = () => myBoards().filter((b) => isLeader(b.id)).length; // 当了几个组的组长
+
+function inviteHtml(i) {
+  const b = boardOf(i.board_id);
+  return `<div class="set-row static inv">
+      <p>${T`${esc(nameOf(b?.leader_id))} 邀请你加入「${esc(b?.name || '')}」`}</p>
+      <div class="inv-btns">${actBtn('inv-accept', i.board_id, T`加入`, 'primary')}${actBtn('inv-decline', i.board_id, T`拒绝`)}</div>
+    </div>`;
+}
+
+function settingsGroupsHtml() {
+  const mine = myBoards();
+  const led = ledCount();
+  const invites = myInvites();
+  return `${settingsHead(T`我的组`)}
+    ${invites.length ? `<p class="set-group">${T`收到的邀请`}</p><div class="set-list">${invites.map(inviteHtml).join('')}</div>` : ''}
+    ${mine.length ? `<p class="set-group">${T`我在的组`}</p><div class="set-list">${mine.map((b) => `<button type="button" class="set-row" data-act="set-group" data-id="${esc(b.id)}">
+        <span class="set-name">${esc(b.name)}</span>${b.closed ? LOCK_ICON : ''}
+        <span class="set-val">${b.leader_id === state.me.id ? T`组长` : T`组员`} · ${T`${membersOf(b.id).length} 人`}</span>${CHEVRON}</button>`).join('')}</div>` : ''}
+    ${led < MAX_GROUPS ? `<p class="set-group">${T`新建一个组`}</p>
+    <form class="set-add" id="groupAddForm" novalidate>
+      <input name="name" data-keep="group" maxlength="${MAX_LIST}" placeholder="${T`组的名字`}" aria-label="${T`组的名字`}" autocomplete="off" enterkeyhint="done">
+      <button type="submit" class="primary small-btn" id="groupAddSubmit">${T`新建`}</button>
+    </form>` : ''}
+    <p class="set-note">${T`你是 ${led} 个组的组长（最多 ${MAX_GROUPS} 个）`}</p>`;
+}
+
+const optionBtn = (act, value, on, label) => `<button type="button" role="radio" aria-checked="${on}" data-act="${act}" data-value="${value}">${label}</button>`;
+
+// 一行「打开 | 关闭」的开关
+const onOffRow = (act, on, label) => `<div class="set-row static"><span class="set-name">${label}</span>
+        <div class="seg" role="radiogroup" aria-label="${label}">${optionBtn(act, 'on', on, T`打开`)}${optionBtn(act, 'off', !on, LANG === 'en' ? 'Off' : '关闭')}</div></div>`;
+
+// 邀请发出去了、对方还没答应的（管理页和邀请页都显示）
+const waitingOf = (boardId) => state.invites.filter((i) => i.board_id === boardId).sort(byCreated);
+function waitingHtml(boardId) {
+  const rows = waitingOf(boardId).map((i) => rowHtml(personHtml(profileOf(i.user_id)), actBtn('inv-cancel', i.user_id, T`撤回`)));
+  return rows.length ? `<p class="set-group">${T`等对方答应`}</p><div class="set-list">${rows.join('')}</div>` : '';
+}
+
+// 邀请好友（从组的管理页点进来）；好友多的时候可以搜索
+function settingsInviteHtml() {
+  const b = boardOf(settingsGroup);
+  const skip = new Set([...membersOf(b.id).map((p) => p.id), ...waitingOf(b.id).map((i) => i.user_id)]);
+  const free = friends().filter((p) => !skip.has(p.id));
+  const head = settingsHead(T`邀请好友`, 'group');
+  if (membersOf(b.id).length >= MAX_MEMBERS) return `${head}<p class="set-note">${T`这个组满了，最多 ${MAX_MEMBERS} 个人`}</p>${waitingHtml(b.id)}`;
+  return `${head}
+    ${friends().length > SEARCH_FRIENDS ? `<input class="inv-search" id="inviteSearch" type="search" data-keep="invite-q" placeholder="${T`搜索昵称或用户名`}" aria-label="${T`搜索昵称或用户名`}" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search">` : ''}
+    <div class="set-list set-gap" id="inviteList">${free.map((p) => rowHtml(personHtml(p), actBtn('inv-send', p.id, T`邀请`, 'primary'))).join('')
+      || `<p class="empty-note set-pad">${T`没有可以邀请的好友，先去「好友」里加一个`}</p>`}</div>
+    <p class="empty-note" id="inviteNone" hidden>${T`没找到`}</p>
+    ${waitingHtml(b.id)}`;
+}
+
+// 邀请页的搜索：只留下昵称或用户名里有这个词的好友
+function filterInvite() {
+  const input = $('#inviteSearch');
+  if (!input) return;
+  const q = input.value.trim().toLowerCase().replace(/^@/, '');
+  const rows = $$('#inviteList .set-row');
+  rows.forEach((row) => {
+    const p = profileOf($('[data-id]', row).dataset.id);
+    row.hidden = !!q && ![displayName(p), ownName(p), p.username].some((s) => s.toLowerCase().includes(q));
+  });
+  const none = rows.length > 0 && rows.every((row) => row.hidden);
+  $('#inviteList').hidden = none;
+  $('#inviteNone').hidden = !none;
+}
+
+function settingsGroupHtml() {
+  const b = boardOf(settingsGroup);
+  const lead = isLeader(b.id);
+  const people = membersOf(b.id);
+  const memberRows = people.map((p) => {
+    const row = rowHtml(personHtml(p, p.id === b.leader_id ? T`组长` : ''), lead && p.id !== b.leader_id ? actBtn('kick', p.id, T`踢出`, 'danger') : '');
+    if (kicking !== p.id) return row;
+    const added = state.myRestaurants.filter((r) => r.board_id === b.id && r.created_by === p.id).length;
+    return `${row}<div class="set-row static inv">
+        <p>${T`踢出 ${esc(displayName(p))}：要保留 TA 添加的 ${added} 个标签吗？`}</p>
+        <p class="muted small">${T`保留：标签上会写「${esc(displayName(p))}（离组）」。不保留：TA 添加的会删掉，不能恢复；TA 排过的会放回待评区。`}</p>
+        <div class="inv-btns">${actBtn('kick-keep', p.id, T`保留`)}${actBtn('kick-drop', p.id, T`不保留`, 'danger')}${actBtn('kick-cancel', p.id, T`取消`)}</div>
+      </div>`;
+  }).join('');
+  const manage = lead ? `
+    <form class="set-add" id="groupNameForm" novalidate>
+      <input name="name" data-keep="name-${esc(b.id)}" maxlength="${MAX_LIST}" value="${esc(b.name)}" aria-label="${T`组的名字`}" autocomplete="off" enterkeyhint="done">
+      <button type="submit" class="ghost small-btn" id="groupNameSubmit">${T`改名`}</button>
+    </form>
+    <div class="set-list set-gap">
+      <div class="set-row static"><span class="set-name">${T`权限`}</span>
+        <div class="seg" role="radiogroup" aria-label="${T`权限`}">${optionBtn('grp-vis', 'open', !b.closed, T`开放`)}${optionBtn('grp-vis', 'closed', b.closed, T`封闭`)}</div></div>
+    </div>` : '';
+  const note = b.closed ? T`封闭：只有组员能看到这个组。`
+    : T`开放：组员和组员的好友能看到，好友不能改。`;
+  const invite = !lead ? '' : people.length >= MAX_MEMBERS ? `<p class="set-note">${T`这个组满了，最多 ${MAX_MEMBERS} 个人`}</p>` : `
+    <div class="set-list set-gap"><button type="button" class="set-row" data-act="grp-invite"><span class="set-name">${T`邀请好友`}</span>${CHEVRON}</button></div>`;
+  return `${settingsHead(b.name, 'groups')}
+    ${manage}
+    <p class="set-note">${note}</p>
+    <p class="set-group">${T`榜单`}</p>
+    ${lead ? groupListsHtml(b.id) : `<div class="set-list">${listsOf(b.id).map((l) => `<div class="set-row static"><span class="set-name">${esc(l.name)}</span></div>`).join('')}</div>`}
+    <p class="set-group">${T`成员 · ${people.length} / ${MAX_MEMBERS}`}</p>
+    <div class="set-list">${memberRows}</div>
+    ${invite}
+    ${lead ? waitingHtml(b.id) : ''}
+    <div class="set-list set-gap">
+      <button type="button" class="set-row danger-row" data-act="${lead ? 'grp-delete' : 'grp-leave'}"><span class="set-name">${lead ? T`解散这个组` : T`退出这个组`}</span></button>
+    </div>`;
+}
+
+function groupListsHtml(boardId) {
+  const lists = listsOf(boardId);
   const count = (id) => state.myRestaurants.filter((r) => r.list_id === id).length;
-  const others = partners();
   const rows = lists.map((l) => (listEditing?.id === l.id
     ? `<form class="set-row set-edit" id="listRenameForm" data-id="${esc(l.id)}" novalidate>
         <input name="name" maxlength="${MAX_LIST}" value="${esc(listEditing.text ?? l.name)}" aria-label="${T`榜单的新名字`}" autocomplete="off" enterkeyhint="done">
@@ -2559,29 +2985,129 @@ function settingsListsHtml(typedNew = '') {
         <button type="button" class="ghost small-btn" data-act="list-rename" data-id="${esc(l.id)}">${T`改名`}</button>
         <button type="button" class="danger small-btn" data-act="list-delete" data-id="${esc(l.id)}"${lists.length < 2 ? ` disabled title="${T`至少要留一份榜单`}"` : ''}>${T`删除`}</button>
       </div>`)).join('');
-  return `${settingsHead(T`编辑榜单`)}
-    <div class="set-list">${rows || `<p class="empty-note">${T`还没有榜单`}</p>`}</div>
+  return `<div class="set-list" id="groupLists">${rows || `<p class="empty-note set-pad">${T`还没有榜单`}</p>`}</div>
     <form class="set-add" id="listAddForm" novalidate>
-      <input name="name" maxlength="${MAX_LIST}" value="${esc(typedNew)}" placeholder="${T`新榜单的名字，比如 Montreal、奶茶、电影`}" aria-label="${T`新榜单的名字`}" autocomplete="off" enterkeyhint="done">
+      <input name="name" data-keep="list" maxlength="${MAX_LIST}" placeholder="${T`新榜单的名字，比如 Montreal、奶茶、电影`}" aria-label="${T`新榜单的名字`}" autocomplete="off" enterkeyhint="done">
       <button type="submit" class="ghost small-btn" id="listAddSubmit">${T`添加`}</button>
-    </form>
-    <p class="set-note">${T`删除一份榜单，里面的标签、图片和别人的投票会一起删掉，不能恢复${others.length ? T`；和你绑定的 ${esc(others.map(displayName).join(T`、`))} 也会一起没了这份榜单` : ''}。至少要留一份。`}</p>`;
+    </form>`;
 }
 
-// 某条留言在哪份榜单上
-function whereOf(boardId) {
-  if (state.me && boardId === state.me.board_id) return T`我的榜单`;
-  if (isClosed(boardId)) return boardOf(boardId).name;
-  const t = boardTitle(boardId);
-  return t ? T`${t} 的榜单` : T`某份榜单`;
+function openGroup(id) {
+  settingsGroup = id;
+  kicking = null;
+  if ($('#settingsDialog').open) setSettingsView('group'); else openSettings('group');
 }
+
+const cleanName = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+
+// 建一个组，然后就看这个组
+async function createGroup(raw) {
+  const name = cleanName(raw);
+  if (!name) throw new Error(T`先写个名字`);
+  const id = await must(sb.rpc('create_group', { group_name: name, list_name: T`默认` }));
+  history.pushState(null, '', linkUrl({ g: id }));
+  await loadAll();
+  toast(T`「${name}」建好了`);
+  return id;
+}
+
+// 设置 → 我的组里新建：建好了接着打开它的管理页
+async function addGroup(e) {
+  e.preventDefault();
+  const input = e.target.elements.name;
+  await busy($('#groupAddSubmit'), async () => {
+    const id = await createGroup(input.value);
+    input.value = '';
+    openGroup(id);
+  });
+}
+
+// 主页上的加号：创建组
+function openGroupDialog() {
+  if (ledCount() >= MAX_GROUPS) return toast(T`每个人最多只能当 3 个组的组长`, true);
+  closeMenus();
+  const f = $('#groupForm');
+  f.reset();
+  $('#groupMsg').textContent = '';
+  openSheet($('#groupDialog'));
+  setTimeout(() => f.elements.name.focus(), 50);
+}
+
+async function submitGroupDialog(e) {
+  e.preventDefault();
+  const msg = $('#groupMsg');
+  msg.textContent = '';
+  await busy($('#groupSubmit'), async () => {
+    try {
+      await createGroup(e.target.elements.name.value);
+    } catch (err) {
+      msg.textContent = errMsg(err);
+      return;
+    }
+    closeSheet($('#groupDialog'));
+    window.scrollTo({ top: 0 });
+    animateBoard();
+  });
+}
+
+async function saveGroup(btn, values) {
+  await act1(btn, async () => {
+    const rows = await must(sb.from('boards').update(values).eq('id', settingsGroup).select('id'));
+    if (!rows.length) throw new Error(T`这个组已经不在了`);
+  }, T`改好了`);
+}
+
+function saveGroupName(e) {
+  e.preventDefault();
+  const name = cleanName(e.target.elements.name.value);
+  if (!name) { toast(T`先写个名字`, true); return; }
+  if (name !== boardOf(settingsGroup).name) saveGroup($('#groupNameSubmit'), { name });
+}
+
+function answerInvite(btn, accept) {
+  const id = btn.dataset.id;
+  const name = boardOf(id)?.name || '';
+  act1(btn, async () => {
+    await must(sb.rpc('answer_group_invite', { b: id, accept }));
+    if (accept) history.pushState(null, '', linkUrl({ g: id })); // 加入以后就看这个组
+  }, accept ? T`你加入了「${name}」` : T`已拒绝`);
+}
+
+function kickMember(btn, keep) {
+  act1(btn, async () => {
+    const photos = await must(sb.rpc('kick_member', { b: settingsGroup, member: btn.dataset.id, keep }));
+    kicking = null;
+    removePhotoFiles(photos || []);
+  }, T`已踢出`);
+}
+
+function leaveGroup(btn) {
+  if (!confirm(T`退出「${boardOf(settingsGroup).name}」？\n\n你添加的东西会留在组里。想再进来要组长重新邀请。`)) return;
+  act1(btn, () => must(sb.rpc('leave_group', { b: settingsGroup })), T`已退出这个组`);
+}
+
+async function deleteGroup(btn) {
+  const b = boardOf(settingsGroup);
+  const n = state.myRestaurants.filter((r) => r.board_id === b.id).length;
+  if (!confirm(T`解散「${b.name}」？\n\n里面所有的榜单、${n} 个标签、图片、投票和留言都会删掉，所有组员都看不到了，不能恢复。`)) return;
+  await act1(btn, async () => {
+    // 先删榜单和标签，再删图片文件（组没了以后就没有权限删文件了），最后删组
+    const rows = await must(sb.from('restaurants').select('photos').eq('board_id', b.id));
+    await must(sb.from('lists').delete().eq('board_id', b.id));
+    await removePhotoFiles(rows.flatMap((r) => r.photos || []));
+    await must(sb.from('boards').delete().eq('id', b.id));
+  }, T`「${b.name}」解散了`);
+}
+
+// 某条留言在哪个组里（后来看不到那个组了，就只写「某个组」）
+const whereOf = (boardId) => boardTitle(boardId) || T`某个组`;
 
 function settingsCommentsHtml() {
   const d = settingsData;
   const head = settingsHead(T`管理评论`);
   if (!d || d.loading) return `${head}<p class="empty-note">${T`加载中…`}</p>`;
   if (d.error) return `${head}<p class="empty-note">${T`加载失败：${esc(d.error)}`}</p>`;
-  if (!d.mine.length) return `${head}<p class="empty-note">${T`还没有写过评论。去别人的榜单下面「锐评锐评」吧`}</p>`;
+  if (!d.mine.length) return `${head}<p class="empty-note">${T`还没有写过评论。去好友的组下面「锐评锐评」吧`}</p>`;
   const list = [...d.mine].sort(newestFirst);
   const n = d.selected.size;
   const allOn = n === list.length;
@@ -2603,7 +3129,7 @@ function settingsCommentsHtml() {
         <div class="c-actions">
           <button type="button" class="link" data-act="cm-edit" data-id="${esc(c.id)}">${T`编辑`}</button>
           <button type="button" class="link" data-act="cm-delete-one" data-id="${esc(c.id)}">${T`删除`}</button>
-          <button type="button" class="link" data-act="cm-go" data-id="${esc(c.id)}">${T`去看看`}</button>
+          ${canSee(c.board_id) ? `<button type="button" class="link" data-act="cm-go" data-id="${esc(c.id)}">${T`去看看`}</button>` : ''}
           ${replies ? `<span class="muted small">${T`有 ${replies} 条回复`}</span>` : ''}
         </div>`;
     return `<div class="cm-item${on ? ' on' : ''}" data-id="${esc(c.id)}">
@@ -2705,7 +3231,7 @@ function focusComment() {
 
 /* ---------- 压缩以前的大图（设置 → 压缩以前的大图） ----------
    以前的版本按原图上传，一张好几 MB（手机拍的 2400 万像素），打开、翻图都很慢。
-   这里把自己库里的大图一张一张下载下来，缩成长边 2048 的 JPG 传上去，换掉原来那张（缩略图不变），再删掉原图。
+   这里把自己组里的大图一张一张下载下来，缩成长边 2048 的 JPG 传上去，换掉原来那张（缩略图不变），再删掉原图。
    一次只处理一张（不占太多内存）；中途关掉设置就停下，下次进来接着压剩下的。 */
 let shrinkJob = null; // { phase: scan 检查中 / ready 等着开始 / run 压缩中 / done 压完了, items, bytes, pos, done, failed, saved, stop }
 const mbOf = (bytes) => (bytes / 1048576).toFixed(1);
@@ -2742,7 +3268,7 @@ async function photoSize(src) {
   }
 }
 
-// 看看自己库里哪些图大于 1.5 MB（只问文件大小，不下载）
+// 看看自己的组里哪些图大于 1.5 MB（只问文件大小，不下载）
 async function scanBigPhotos() {
   const job = { phase: 'scan', items: [], bytes: 0, pos: 0, done: 0, failed: 0, saved: 0, stop: false };
   shrinkJob = job;
@@ -2806,7 +3332,7 @@ async function shrinkPhoto(it) {
   const path = `${it.board}/${uid()}.jpg`;
   await putFile(BUCKET, path, out, () => {});
   // 写回去：拿这一行最新的图片列表，只换这一张。用 updated_at 对一下：
-  // 和你绑定的人刚好在改这个标签的话，不会把 TA 的改动盖掉，重新拿一次再换
+  // 别的组员刚好在改这个标签的话，不会把 TA 的改动盖掉，重新拿一次再换
   for (let attempt = 0; attempt < 3; attempt++) {
     const [row] = await must(sb.from('restaurants').select('photos,updated_at').eq('id', it.rid));
     const photos = (row?.photos || []).map((p) => (p.src === it.src ? { ...p, src: path } : p));
@@ -2845,7 +3371,7 @@ function settingsPhotosHtml() {
       : `${result}<p class="shrink-sum">${T`你的榜单里没有需要压缩的大图了`}</p>`;
   }
   return `${settingsHead(T`压缩以前的大图`)}
-    <p class="set-note">${T`如果点开图片感觉到明显卡顿，请尝试压缩图片，压缩后画质会略微降低但不影响观感（此操作仅影响当前榜单）`}</p>
+    <p class="set-note">${T`如果点开图片感觉到明显卡顿，请尝试压缩图片，压缩后画质会略微降低但不影响观感（会压缩你所有组里的图）`}</p>
     <p class="set-note">${T`必要时请备份或下载原图。`}</p>
     <button type="button" class="link set-link" data-act="set-backup">${T`去导出备份（可以连原图一起打包）`}</button>
     ${body}`;
@@ -2854,7 +3380,7 @@ function settingsPhotosHtml() {
 /* ---------- 榜单：添加（左上角下拉框、设置里）、改名、删除 ---------- */
 function openListDialog() {
   if (!state.me) return openAuth('login', T`登录后才能添加榜单`);
-  if (!isOwn()) return;
+  if (!isLeader()) return;
   closeMenus();
   const f = $('#listForm');
   f.reset();
@@ -2863,12 +3389,12 @@ function openListDialog() {
   setTimeout(() => f.elements.name.focus(), 50);
 }
 
-async function createList(raw) {
-  const name = String(raw || '').replace(/\s+/g, ' ').trim();
+async function createList(raw, boardId) {
+  const name = cleanName(raw);
   if (!name) throw new Error(T`先写个名字`);
   if ([...name].length > MAX_LIST) throw new Error(T`名字最多 ${MAX_LIST} 个字`);
-  if (listsOf(state.me.board_id).some((l) => l.name.toLowerCase() === name.toLowerCase())) throw new Error(T`已经有一份叫这个名字的榜单了`);
-  const rows = await must(sb.from('lists').insert({ board_id: state.me.board_id, name }).select());
+  if (listsOf(boardId).some((l) => l.name.toLowerCase() === name.toLowerCase())) throw new Error(T`已经有一份叫这个名字的榜单了`);
+  const rows = await must(sb.from('lists').insert({ board_id: boardId, name }).select());
   const row = rows?.[0];
   if (!row) throw new Error(T`没建成功，刷新一下再试`);
   state.lists.push(row);
@@ -2883,13 +3409,13 @@ async function submitListDialog(e) {
   await busy($('#listSubmit'), async () => {
     let row;
     try {
-      row = await createList(f.elements.name.value);
+      row = await createList(f.elements.name.value, state.boardId);
     } catch (err) {
       msg.textContent = errMsg(err);
       return;
     }
     closeSheet($('#listDialog'));
-    if (isOwn()) {
+    if (row.board_id === state.boardId) {
       listId = row.id;
       wantListName = row.name;
       rememberList();
@@ -2905,11 +3431,11 @@ async function addListInline(e) {
   e.preventDefault();
   const f = e.target;
   await busy($('#listAddSubmit'), async () => {
-    const row = await createList(f.elements.name.value);
+    const row = await createList(f.elements.name.value, settingsGroup);
     f.elements.name.value = '';
     toast(T`「${row.name}」建好了`);
     renderAll();
-    animateIn([$$('#settingsBody .set-list .set-row').pop()], { y: 6 });
+    animateIn([$$('#groupLists .set-row').pop()], { y: 6 });
   });
 }
 
@@ -2950,9 +3476,8 @@ async function deleteList(btn) {
   const lists = listsOf(l.board_id);
   if (lists.length < 2) { toast(T`至少要留一份榜单`, true); return; }
   const items = state.myRestaurants.filter((r) => r.list_id === l.id);
-  const others = partners();
   const what = items.length ? T`里面的 ${items.length} 个标签、它们的图片和别人的投票都会一起删掉，不能恢复。` : T`这份榜单现在是空的。`;
-  const shared = others.length ? T`\n和你绑定的 ${others.map(displayName).join(T`、`)} 也会一起没了这份榜单。` : '';
+  const shared = membersOf(l.board_id).length > 1 ? T`\n其他组员也会一起没了这份榜单。` : '';
   if (!confirm(T`删除「${l.name}」？\n\n${what}${shared}`)) return;
   await busy(btn, async () => {
     // 先记下要删的图片（标签删掉以后就查不到了）
@@ -2964,38 +3489,32 @@ async function deleteList(btn) {
   });
 }
 
-async function unbind(btn) {
-  const names = partners().map(displayName).join(T`、`);
-  if (!confirm(T`取消和 ${names} 的绑定？\n\n解绑后你们各自保留一份现在的排行（所有榜单都复制一份），之后各记各的，互相看不到对方新加的东西。`)) return;
-  await busy(btn, async () => {
-    await must(sb.rpc('unbind'));
-    toast(T`已取消绑定`);
-    await loadAll();
-  });
-}
-
 /* ---------- 导出备份（设置 → 导出备份） ----------
-   导出自己那个库（就算现在正在看别人的）：所有榜单和里面的标签。两种：
+   导出自己在的所有组（就算现在正在看别人的）：所有榜单和里面的标签。两种：
    - 只导出文字资料：一个 JSON，图片只存链接；
-   - 连图片一起打包：一个 ZIP，里面是 backup.json 和每张图的文件（按「图片/榜单/标签/1.jpg」分好文件夹）。
+   - 连图片一起打包：一个 ZIP，里面是 backup.json 和每张图的文件（按「图片/组/榜单/标签/1.jpg」分好文件夹）。
      ZIP 在浏览器里自己拼，不用额外的库；只「存」不再压缩（JPG 本来就压缩过了）。 */
 let backupJob = null; // { phase: size 算大小 / ready / run 下载中 / zip 打包中 / done, items, bytes, pos, got, failed, stop }
 
 // backup.json 的内容。files = 标签 id → 它的图片在 ZIP 里的路径（只导出 JSON 时没有）
 function backupData(files = null) {
-  const me = state.me;
-  const lists = listsOf(me.board_id);
-  const listName = (id) => lists.find((l) => l.id === id)?.name || null;
   return {
     app: 'ruiping',
-    version: 5,
+    version: 6,
     exported_at: new Date().toISOString(),
-    board_id: me.board_id,
-    members: state.profiles.filter((p) => p.board_id === me.board_id).sort(byCreated).map((p) => p.username),
-    lists: lists.map((l) => ({ id: l.id, name: l.name, created_at: l.created_at })),
+    user: state.me.username,
+    groups: myBoards().map((b) => ({
+      id: b.id,
+      name: b.name,
+      closed: b.closed,
+      leader: b.leader_id ? usernameOf(b.leader_id) : null,
+      members: membersOf(b.id).map((p) => p.username),
+      lists: listsOf(b.id).map((l) => ({ id: l.id, name: l.name, created_at: l.created_at })),
+    })),
     restaurants: state.myRestaurants.map((r) => ({
       ...r,
-      list: listName(r.list_id),
+      group: boardTitle(r.board_id),
+      list: state.lists.find((l) => l.id === r.list_id)?.name || null,
       created_by: usernameOf(r.created_by),
       ranked_by: r.ranked_by ? usernameOf(r.ranked_by) : null,
       photo_urls: (r.photos || []).map((p) => photoUrl(p.src)),
@@ -3022,15 +3541,14 @@ function exportBackup() {
 // 文件夹、文件名里不能有的字符换成 _
 const safeName = (s) => String(s).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 60) || T`未命名`;
 
-// 要打包的每张图：在 ZIP 里叫「图片/榜单/标签/1.jpg」（同一份榜单里同名的标签加上 (2)、(3)）
+// 要打包的每张图：在 ZIP 里叫「图片/组/榜单/标签/1.jpg」（同一份榜单里同名的标签加上 (2)、(3)）
 function backupPhotos() {
-  const lists = listsOf(state.me.board_id);
   const used = new Set();
   const out = [];
   [...state.myRestaurants].sort(byCreated).forEach((r) => {
     const photos = r.photos || [];
     if (!photos.length) return;
-    const folder = T`图片/${safeName(lists.find((l) => l.id === r.list_id)?.name || T`其他`)}`;
+    const folder = `${T`图片`}/${safeName(boardTitle(r.board_id))}/${safeName(state.lists.find((l) => l.id === r.list_id)?.name || T`其他`)}`;
     let dir = `${folder}/${safeName(r.name)}`;
     for (let k = 2; used.has(dir.toLowerCase()); k++) dir = `${folder}/${safeName(r.name)} (${k})`;
     used.add(dir.toLowerCase());
@@ -3195,16 +3713,16 @@ function settingsBackupHtml() {
       : `${done}<p class="set-note">${T`你的榜单里还没有图片，只导出文字资料就行。`}</p>`;
   }
   return `${settingsHead(T`导出备份`)}
-    <p class="set-note">${T`把你自己榜单里的所有标签（所有榜单都算）存成文件，放在自己的电脑或手机里。`}</p>
+    <p class="set-note">${T`把你在的所有组里的标签存成文件，放在自己的电脑或手机里。`}</p>
     <button type="button" class="ghost block shrink-btn" data-act="backup-json">${T`只导出文字资料（JSON，很小，图片只存链接）`}</button>
     ${zip}
-    <p class="set-note">${T`ZIP 里有 backup.json 和每张图的原文件，按「图片 / 榜单 / 标签」分好文件夹。图片多的话文件比较大，建议在电脑上、连着 Wi-Fi 导出。压缩以前的大图之前先打包一份，就能留住原图。`}</p>`;
+    <p class="set-note">${T`ZIP 里有 backup.json 和每张图的原文件，按「图片 / 组 / 榜单 / 标签」分好文件夹。图片多的话文件比较大，建议在电脑上、连着 Wi-Fi 导出。压缩以前的大图之前先打包一份，就能留住原图。`}</p>`;
 }
 
 /* ---------- 留言（锐评锐评）：在页面最下面 ----------
-   去别人的榜单可以留很多条（每条最多 120 字的纯文字），每条下面都能回复（自己的榜单上也能回复别人）；
-   自己写的能改（改过的后面写「已编辑」）、能删（回复它的一起删掉），别人留在你榜单上的你删不了。
-   点头像或名字去看留言的人的榜单。正在回复的那条被作者删了：提示「评论已消失」。 */
+   在好友的组里可以留很多条（每条最多 120 字的纯文字），每条下面都能回复（自己的组里也能回复别人）；
+   自己写的能改（改过的后面写「已编辑」）、能删（回复它的一起删掉），别人留在你组里的你删不了。
+   点头像或名字去看留言的人的主页。正在回复的那条被作者删了：提示「评论已消失」。 */
 function renderComments() {
   const box = $('#comments');
   if (!state.loaded || !state.boardId || state.loadError) { box.hidden = true; return; }
@@ -3224,7 +3742,7 @@ function renderComments() {
   const roots = all.filter((c) => !c.parent_id).sort(newestFirst);
   const replies = new Map(roots.map((c) => [c.id, []]));
   all.filter((c) => c.parent_id).forEach((c) => replies.get(rootOf(c)?.id)?.push(c));
-  const canWrite = !isOwn(); // 访客也显示按钮，点了先登录；自己的榜单不能评自己
+  const canWrite = !isOwn(); // 自己的组不能评自己
   let html = `<div class="c-head"><h3>${T`留言`}</h3>${all.length ? `<span class="muted small">${T`${all.length} 条`}</span>` : ''}</div>`;
   if (state.commentsError) {
     setHtml(box, `${html}<p class="empty-note">${esc(state.commentsError)}</p>`);
@@ -3236,7 +3754,7 @@ function renderComments() {
       : `<button type="button" class="ghost block c-write" data-act="comment">${T`锐评锐评`}</button>`;
   }
   html += roots.map((c) => threadHtml(c, replies.get(c.id).sort(byCreated), byIdC)).join('');
-  if (!roots.length) html += `<p class="empty-note">${isOwn() ? T`还没有人来锐评你的榜单` : T`还没有人锐评，来做第一个`}</p>`;
+  if (!roots.length) html += `<p class="empty-note">${T`0个人说话`}</p>`;
   setHtml(box, html);
 }
 
@@ -3255,14 +3773,14 @@ function threadHtml(root, replies, byIdC) {
 function commentHtml(c, { reply = false, to = null } = {}) {
   const a = profileOf(c.author_id);
   const name = esc(displayName(a));
-  const go = a ? ` data-go-user="${esc(a.username)}"` : ' disabled';
+  const go = a ? ` data-go-user="${esc(a.id)}"` : ' disabled';
   const mine = state.me && c.author_id === state.me.id;
   const toA = to ? profileOf(to.author_id) : null;
   const toHtml = to
-    ? `<span class="c-to">${T`回复 ${`<button type="button" class="c-at"${toA ? ` data-go-user="${esc(toA.username)}"` : ' disabled'}>@${esc(displayName(toA))}</button>`}`}</span>`
+    ? `<span class="c-to">${T`回复 ${`<button type="button" class="c-at"${toA ? ` data-go-user="${esc(toA.id)}"` : ' disabled'}>@${esc(displayName(toA))}</button>`}`}</span>`
     : '';
   return `<article class="c-item${reply ? ' c-reply' : ''}" data-id="${esc(c.id)}">
-    <button type="button" class="c-ava"${go} aria-label="${T`去看 ${name} 的榜单`}">${avatarHtml(a)}</button>
+    <button type="button" class="c-ava"${go} aria-label="${T`去看 ${name} 的主页`}">${avatarHtml(a)}</button>
     <div class="c-main">
       <div class="c-meta"><button type="button" class="c-name"${go}>${name}</button>${toHtml}<span class="c-time">${esc(shortDate(c.created_at))}</span></div>
       <p class="c-body">${esc(c.body)}${isEdited(c) ? `<i class="c-edited">${T`（已编辑）`}</i>` : ''}</p>
@@ -3444,18 +3962,18 @@ function bindEvents() {
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
 
-  // 好友下拉框；点好友下拉框里的人、留言的头像或名字：去看这个人的榜单
+  // 组下拉框；点好友、留言的头像或名字：去看这个人的主页
   $('#friendsBtn').addEventListener('click', toggleFriendsMenu);
   document.addEventListener('click', (e) => {
     const g = e.target.closest('[data-go-board]');
     if (g) { closeFriendsMenu(); goToBoard(g.dataset.goBoard); return; }
     const b = e.target.closest('[data-go-user]');
-    if (b && !b.disabled) goBoard(b.dataset.goUser);
-    const s = e.target.closest('[data-profile]'); // 榜单标题旁边的头像：看这个人的统计
+    if (b && !b.disabled) goHomeOf(b.dataset.goUser);
+    const s = e.target.closest('[data-profile]'); // 组名旁边的头像：看这个人的统计
     if (s) openProfile(s.dataset.profile);
   });
   $('#profileDialog').addEventListener('close', () => { profileId = null; });
-  // 浏览器的「返回 / 前进」：网址里的 ?u= / ?b= 变了，换成对应的榜单
+  // 浏览器的「返回 / 前进」：网址里的 ?g= 变了，换成对应的组
   window.addEventListener('popstate', () => switchBoard());
 
   $('#authBtn').addEventListener('click', () => (state.me ? openAccount() : openAuth('login')));
@@ -3499,12 +4017,11 @@ function bindEvents() {
     if (!b || b.disabled) return;
     const act = b.dataset.act;
     if (act === 'home') {
-      // 在看别人的榜单时，「主页」就是回到自己的；访客回到网站默认的那份
-      if (viewingOther() || (!state.me && hasLink())) goMine();
+      if (state.me) goHomeOf(state.me.id);
       else { closeAllSheets(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
     }
-    else if (act === 'mine') goMine();
-    else if (act === 'add') openEditor();
+    else if (act === 'add') state.visit ? openGroupDialog() : openEditor();
+    else if (act === 'group-new') openGroupDialog();
     else if (act === 'settings') openSettings();
     else if (act === 'lang') setLang(b.dataset.lang);
     else if (act === 'login') openAuth('login');
@@ -3512,16 +4029,39 @@ function bindEvents() {
     else if (act === 'unrank') unrank(b);
     else if (act === 'delete') deleteRestaurant(b);
     else if (act === 'logout') { closeAllSheets(); sb.auth.signOut().then(() => toast(T`已退出`)); }
-    else if (act === 'unbind') unbind(b);
     else if (act === 'copylink') copyLink();
     else if (act === 'password') openPassword();
     else if (act === 'avatar') $('#avatarInput').click();
+    else if (act === 'avatar-view') openAvatar(b.dataset.id);
     else if (act === 'rename') startRename();
     else if (act === 'rename-cancel') cancelRename();
     else if (act === 'list-add') openListDialog();
-    else if (act === 'set-lists') setSettingsView('lists');
+    else if (act === 'friends') openFriends();
+    else if (act === 'groups') openSettings('groups');
+    else if (act === 'group') openGroup(state.boardId);
+    else if (act === 'set-friends') setSettingsView('friends');
+    else if (act === 'set-groups') setSettingsView('groups');
+    else if (act === 'set-group') openGroup(b.dataset.id);
+    else if (act === 'fr-add') busy(b, () => askFriend(profileOf(b.dataset.id).username));
+    else if (act === 'fr-requests') setRequests(b, b.dataset.value === 'on');
+    else if (act === 'fr-accept' || act === 'fr-decline') act1(b, () => must(sb.rpc('answer_friend_request', { requester: b.dataset.id, accept: act === 'fr-accept' })), act === 'fr-accept' ? T`你们现在是好友了` : T`已拒绝`);
+    else if (act === 'fr-cancel') act1(b, () => must(sb.from('friend_requests').delete().eq('to_user', b.dataset.id)), T`已撤回`);
+    else if (act === 'fr-open') toggleFriend(b.dataset.id);
+    else if (act === 'fr-more') openFriendMenu(b);
+    else if (act === 'fr-remark') startRemark(b.dataset.id);
+    else if (act === 'fr-remark-cancel') { remarkOf = null; renderSettings(); }
+    else if (act === 'fr-remove') { closeFriendMenu(); removeFriend(b); }
+    else if (act === 'inv-accept' || act === 'inv-decline') answerInvite(b, act === 'inv-accept');
+    else if (act === 'grp-invite') setSettingsView('invite');
+    else if (act === 'inv-send') act1(b, () => must(sb.rpc('invite_to_group', { b: settingsGroup, invitee: b.dataset.id })), T`邀请发出去了，等对方答应`);
+    else if (act === 'inv-cancel') act1(b, () => must(sb.from('group_invites').delete().eq('board_id', settingsGroup).eq('user_id', b.dataset.id)), T`已撤回`);
+    else if (act === 'grp-vis') { const closed = b.dataset.value === 'closed'; if (closed !== isClosed(settingsGroup)) saveGroup(b, { closed }); }
+    else if (act === 'kick' || act === 'kick-cancel') { kicking = act === 'kick' ? b.dataset.id : null; renderSettings(); }
+    else if (act === 'kick-keep' || act === 'kick-drop') kickMember(b, act === 'kick-keep');
+    else if (act === 'grp-leave') leaveGroup(b);
+    else if (act === 'grp-delete') deleteGroup(b);
     else if (act === 'set-comments') setSettingsView('comments');
-    else if (act === 'set-back') setSettingsView('main');
+    else if (act === 'set-back') setSettingsView(b.dataset.view || 'main');
     else if (act === 'set-photos') { setSettingsView('photos'); if (!shrinkJob) scanBigPhotos(); }
     else if (act === 'shrink-start') runShrink();
     else if (act === 'shrink-stop') { if (shrinkJob) shrinkJob.stop = true; b.disabled = true; b.textContent = T`这张压完就停`; }
@@ -3546,7 +4086,10 @@ function bindEvents() {
 
   // 弹窗：× 关闭、点背景关闭；按 Esc 或手机的「返回」也带动画关
   $$('dialog').forEach((dlg) => {
-    dlg.addEventListener('cancel', (e) => { e.preventDefault(); closeSheet(dlg); });
+    dlg.addEventListener('cancel', (e) => {
+      e.preventDefault();
+      if ($('#friendMenu')) closeFriendMenu(); else closeSheet(dlg); // 好友的三个点菜单开着：Esc 先关菜单
+    });
     dlg.addEventListener('click', (e) => {
       if (e.target.closest('[data-close]')) return closeSheet(dlg);
       if (e.target !== dlg) return;
@@ -3634,15 +4177,25 @@ function bindEvents() {
 
   // 添加榜单
   $('#listForm').addEventListener('submit', submitListDialog);
+  $('#groupForm').addEventListener('submit', submitGroupDialog);
 
-  // 设置：榜单改名、添加，评论多选、改
+  // 设置：加好友、建组、改名，榜单改名、添加，评论多选、改
   $('#settingsDialog').addEventListener('submit', (e) => {
     if (e.target.id === 'listRenameForm') saveListRename(e);
+    else if (e.target.id === 'friendAddForm') sendFriendRequest(e);
+    else if (e.target.id === 'remarkForm') saveRemark(e);
+    else if (e.target.id === 'groupAddForm') addGroup(e);
+    else if (e.target.id === 'groupNameForm') saveGroupName(e);
     else if (e.target.id === 'listAddForm') addListInline(e);
     else if (e.target.id === 'cmEditForm') saveMyComment(e);
   });
+  // 点别处、滚动好友列表：关掉三个点的菜单
+  document.addEventListener('click', (e) => { if (!e.target.closest('#friendMenu, [data-act="fr-more"]')) closeFriendMenu(); });
+  $('#settingsDialog').addEventListener('scroll', closeFriendMenu, { capture: true, passive: true });
   $('#settingsDialog').addEventListener('input', (e) => {
     if (e.target.closest('#listRenameForm') && listEditing) listEditing.text = e.target.value;
+    if (e.target.id === 'inviteSearch') filterInvite();
+    if (e.target.closest('#friendAddForm')) showAddErr('');
     if (e.target.closest('#cmEditForm') && settingsData) {
       settingsData.editText = e.target.value;
       $('#cmEditForm .count').textContent = `${e.target.value.length}/${MAX_COMMENT}`;
@@ -3663,6 +4216,9 @@ function bindEvents() {
     settingsView = 'main';
     settingsData = null;
     listEditing = null;
+    openFriend = null;
+    remarkOf = null;
+    closeFriendMenu();
     if (shrinkJob) shrinkJob.stop = true; // 正在压缩图片：这张压完就停
     shrinkJob = null;
     if (backupJob) backupJob.stop = true; // 正在打包备份：停下，不要了
@@ -3677,7 +4233,7 @@ function bindEvents() {
     $('#commentForm .count').textContent = `${e.target.value.length}/${MAX_COMMENT}`;
   });
 
-  // 回到页面时，如果超过 30 秒没刷新，就拿一次最新数据（另一个人可能刚改过）
+  // 回到页面时，如果超过 30 秒没刷新，就拿一次最新数据（别的组员可能刚改过）
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !state.loaded || editing || drag || photoDrag) return; // 第一次还没加载完的不算
     if ($$('dialog[open]').length) return;
