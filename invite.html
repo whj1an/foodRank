@@ -122,7 +122,7 @@
       </div>
       <p class="msg" id="makeMsg" role="status"></p>
     </section>
-    <h2>还能用的</h2>
+    <h2>还在使用中</h2>
     <div id="live"></div>
     <h2 id="oldTitle">用完或过期的</h2>
     <div id="old"></div>
@@ -284,7 +284,7 @@
     });
   };
   $('#copyCode').onclick = () => copy(fresh.code, $('#makeMsg'));
-  $('#copyAll').onclick = () => copy(`锐评邀请码：${fresh.code}（${fresh.until}前有效）\n打开 ${siteUrl} ，点「登录 / 注册」→「注册」，填上邀请码就行`, $('#makeMsg'));
+  $('#copyAll').onclick = () => copy(`锐评邀请码：${fresh.code}（${fresh.until}前有效） 打开 ${siteUrl} ，点「登录 / 注册」→「注册」`, $('#makeMsg'));
 
   if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) show('', 'config.js 还没填好');
   else if (!window.supabase?.createClient) show('', '加载 Supabase 失败，请检查网络后刷新页面');

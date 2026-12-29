@@ -2314,12 +2314,12 @@ async function submitAuth(e) {
   if (!USERNAME_RE.test(username)) { msg.textContent = T`用户名只能用英文字母和数字，3–20 位`; return; }
   if (password.length < 6) { msg.textContent = T`密码至少 6 位`; return; }
   if (authMode === 'signup' && password !== f.elements.password2.value) { msg.textContent = T`两次输入的密码不一样`; return; }
-  if (authMode === 'signup' && !invite) { setFieldMsg('invite', T`要有邀请码才能注册，找网站主人要一个`, 'err'); f.elements.invite.focus(); return; }
+  if (authMode === 'signup' && !invite) { setFieldMsg('invite', T`邀请码无效`, 'err'); f.elements.invite.focus(); return; }
   setFieldMsg('invite', '');
   await busy($('#authSubmit'), async () => {
     try {
       if (authMode === 'signup') {
-        const badInvite = () => setFieldMsg('invite', T`邀请码不对，或者已经用完、过期了`, 'err');
+        const badInvite = () => setFieldMsg('invite', T`邀请码无效`, 'err');
         const [taken, valid] = await Promise.all([usernameTaken(username), inviteOk(invite)]);
         if (taken) setFieldMsg('username', T`这个用户名已经有人用了，换一个吧`, 'err');
         if (!valid) badInvite();
