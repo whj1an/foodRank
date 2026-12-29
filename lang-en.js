@@ -180,6 +180,9 @@
     '这个用户名已经有人用了，换一个吧': 'That username is taken. Try another',
     可以用: 'Available',
     两次输入一致: 'Passwords match',
+    邀请码: 'Invite code',
+    '要有邀请码才能注册，找网站主人要一个': 'You need an invite code to sign up. Ask the site owner for one',
+    '邀请码不对，或者已经用完、过期了': 'That invite code is wrong, used up or expired',
     两次输入的密码不一样: 'Passwords don’t match',
     '密码至少 6 位': 'Passwords need at least 6 characters',
     '注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email': 'Account created, but you can’t log in yet: turn off Confirm email in Supabase',
@@ -319,6 +322,10 @@
     现在不开放注册: 'Sign-ups are closed right now',
     '操作太频繁了，请过一会儿再试': 'Too many attempts. Try again in a bit',
     '图片太大了，每张最多 {0} MB': 'That photo is too big. Up to {0} MB each',
+    '图片信息太长了，存不下': 'The photo info is too long to save',
+    '你的图片空间用完了（最多 {0} MB），删掉一些不要的图再传': 'You’re out of photo space ({0} MB at most). Delete some photos you don’t need, then try again',
+    '网站的图片空间用完了，暂时传不了图': 'The site is out of photo space, so photos can’t be uploaded right now',
+    '有图片没删掉，请再点一次「解散这个组」': 'Some photos weren’t deleted. Tap “Delete this group” again',
     '这种图片格式不支持，请换成 JPG 或 PNG': 'That image format isn’t supported. Use a JPG or PNG',
     '图片数量超过了数据库的上限（是不是还没在 Supabase 运行 supabase/upgrade-photos-7.sql？）': 'Too many photos for the database (has supabase/upgrade-photos-7.sql been run in Supabase?)',
     '还没有建图片存储，请按 README 运行 schema.sql': 'Photo storage isn’t set up. Run schema.sql as described in the README',
@@ -450,7 +457,7 @@
     已踢出: 'Removed',
 
     /* ---------- 组和好友改版时换掉的句子 ---------- */
-    '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-groups.sql': 'The database needs an update: run supabase/upgrade-groups.sql in Supabase first',
+    '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-limits.sql': 'The database needs an update: run supabase/upgrade-limits.sql in Supabase first',
     '保存了 {0} 个。另外 {1} 个刚被别人先排好或者删掉了，以先保存的为准': 'Saved {0}. Someone else had already ranked or deleted the other {1}, and the first save counts',
     '登录后，这里还可以加好友、管理组和评论、改密码、导出备份。': 'Log in to add friends, manage groups and comments, change your password and export a backup.',
     '还没有写过评论。去好友的组下面「锐评锐评」吧': 'You haven’t commented yet. Go drop a hot take on a friend’s group',
@@ -476,5 +483,9 @@
     组长不能踢自己: 'The leader can’t remove themselves',
     'TA 已经不在这个组里了': 'They’re no longer in this group',
     '组长不能退出，可以解散这个组': 'The leader can’t leave, but can delete the group',
+    '组里的图片还没删完，请再点一次「解散这个组」': 'Some of the group’s photos are still there. Tap “Delete this group” again',
+    '这个组的标签满了，最多 1000 个': 'This group is full (1,000 items at most)',
+    '这个组的榜单满了，最多 50 份': 'This group has too many lists (50 at most)',
+    '你今天的留言太多了，明天再来吧': 'That’s a lot of comments for one day. Come back tomorrow',
   };
 })();

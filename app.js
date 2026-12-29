@@ -141,7 +141,8 @@ const ALLOW_SIGNUP = cfg.allowSignup === true;
 const BUCKET = 'photos';
 const MAX_PHOTOS = 7; // 数据库里也限制了最多 7 张（schema.sql 的 restaurants_photos_check）
 const MAX_DETAIL = 120;
-const MAX_FILE_MB = 20;
+const MAX_FILE_MB = 20; // 选的原图最大多少；缩小以后才上传
+const MAX_UPLOAD_MB = 8; // 真正传上去的最大多少（数据库里也限制了）
 // 图片：长边超过 2048 像素的缩到 2048（手机、电脑上看都够清楚），存成 JPG，一张几百 KB：传得快，看大图也顺。
 // 本来就不大的 JPG / PNG（长边不超过 2048、不超过 1.5 MB）不重新压缩，只抹掉里面的位置信息
 const PHOTO_PX = 2048;
@@ -158,7 +159,7 @@ const MAX_GROUPS = 3; // 最多当几个组的组长、一个组最多几个人�
 const MAX_MEMBERS = 7;
 const SEARCH_FRIENDS = 8; // 好友超过这么多个，邀请的时候才显示搜索框
 const MAX_COMMENT = 120;
-const UPGRADE_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-groups.sql`;
+const UPGRADE_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-limits.sql`;
 // 添加时「名称」框里的灰色提示字，每次随机一句
 const NAME_HINTS = [T`到此一游`, T`好吃么`, T`今天吃什么了`, T`饿！！！！`, T`饭！！！！`, T`请不要往排行榜里投毒`,
   T`我靠好饿`, T`你们今天想恶评点什么？`, T`好言难劝饿死鬼`, ':P', T`吃饱了？`];
@@ -344,6 +345,7 @@ function errMsg(e) {
   if (/lists_name_check/i.test(m)) return T`榜单的名字最多 ${MAX_LIST} 个字，也不能是空白`;
   if (/restaurants_list_fk/i.test(m)) return T`这份榜单刚被删掉了，刷新一下再试`;
   if (/profiles_nickname_check/i.test(m)) return T`昵称最多 ${MAX_NICK} 个字，也不能是空白`;
+  if (/restaurants_photos_size_check/i.test(m)) return T`图片信息太长了，存不下`;
   if (/Invalid login credentials/i.test(m)) return T`用户名或密码不对`;
   if (/already registered|already exists|profiles_username_key|Database error saving new user/i.test(m)) return T`这个用户名已经被注册了，换一个吧`;
   if (/Email not confirmed/i.test(m)) return T`这个网站还开着「邮箱确认」，请在 Supabase 里关掉 Confirm email`;
@@ -354,7 +356,7 @@ function errMsg(e) {
   if (/reauthentication/i.test(m)) return T`为了安全，请先退出再重新登录，然后再改密码`;
   if (/Signups not allowed|signup.*disabled/i.test(m)) return T`现在不开放注册`;
   if (/rate limit/i.test(m)) return T`操作太频繁了，请过一会儿再试`;
-  if (/exceeded the maximum allowed size|Payload too large/i.test(m)) return T`图片太大了，每张最多 ${MAX_FILE_MB} MB`;
+  if (/exceeded the maximum allowed size|Payload too large/i.test(m)) return T`图片太大了，每张最多 ${MAX_UPLOAD_MB} MB`;
   if (/mime type/i.test(m)) return T`这种图片格式不支持，请换成 JPG 或 PNG`;
   if (/restaurants_photos_check/i.test(m)) return T`图片数量超过了数据库的上限（是不是还没在 Supabase 运行 supabase/upgrade-photos-7.sql？）`;
   if (/Bucket not found/i.test(m)) return T`还没有建图片存储，请按 README 运行 schema.sql`;
@@ -1692,16 +1694,37 @@ function extOf(file) {
 /* ---------- 上传 ----------
    用 XMLHttpRequest 直接传到 Supabase Storage（和 supabase-js 的 upload 发的是一样的请求），
    这样能知道传了多少（进度）。万一这种方式传不了（网络抖了一下、浏览器不让），就用 supabase-js 再传一次。 */
-async function putFile(bucket, path, blob, onProgress, signal) {
+async function putFile(bucket, path, blob, onProgress, signal, retried = false) {
   try {
     await xhrPut(bucket, path, blob, onProgress, signal);
   } catch (e) {
     if (e.name === 'AbortError' || signal?.aborted) throw e;
+    if (!retried && /row-level security/i.test(e.message || '') && await makeRoom()) return putFile(bucket, path, blob, onProgress, signal, true);
     if (e.status) throw e; // 服务器明确拒绝了（权限、太大、格式不对……）：换个方式也一样
     const { error } = await sb.storage.from(bucket).upload(path, blob, { contentType: blob.type || 'image/jpeg', cacheControl: '31536000', upsert: false });
     if (error && !/already exists|Duplicate/i.test(error.message || '')) throw error; // 已经存在 = 刚才其实传上去了
     onProgress(1);
   }
+}
+
+// 数据库不让传的时候，看看是不是图片空间用完了（每个人有上限，全站也有）：
+// 是的话先删掉自己传了但没有标签在用的图，腾出地方了就返回 true（可以再传一次），还是满的就说清楚。
+// 两个文件一起传、一起被拒绝的，只问一次
+const SITE_FULL = T`网站的图片空间用完了，暂时传不了图`;
+let roomCheck = null;
+function makeRoom() {
+  roomCheck ||= (async () => {
+    let room = await must(sb.rpc('photo_room'));
+    if (!room?.full) return false; // 不是空间的问题（比如已经不在这个组里了）
+    const unused = await must(sb.rpc('my_unused_photos'));
+    if (unused.length) {
+      await must(sb.storage.from(BUCKET).remove(unused));
+      room = await must(sb.rpc('photo_room'));
+      if (!room?.full) return true;
+    }
+    throw new Error(room.full === 'site' ? SITE_FULL : T`你的图片空间用完了（最多 ${room.mb} MB），删掉一些不要的图再传`);
+  })().finally(() => { roomCheck = null; });
+  return roomCheck;
 }
 
 async function xhrPut(bucket, path, blob, onProgress, signal) {
@@ -2233,6 +2256,7 @@ function setAuthMode(mode) {
   $('#authMsg').textContent = '';
   setFieldMsg('username', '');
   setFieldMsg('password2', '');
+  setFieldMsg('invite', '');
   if (mode === 'signup') checkUsername();
 }
 
@@ -2268,6 +2292,9 @@ async function usernameTaken(u) {
   return must(sb.rpc('username_taken', { user_name: u }));
 }
 
+// 邀请码能不能用（大小写、横线、空格都不影响）
+const inviteOk = (invite) => must(sb.rpc('invite_ok', { invite }));
+
 function checkPasswordMatch() {
   const f = $('#authForm');
   if (authMode !== 'signup' || !f.elements.password2.value) return setFieldMsg('password2', '');
@@ -2280,17 +2307,30 @@ async function submitAuth(e) {
   const f = $('#authForm');
   const username = f.elements.username.value.trim().toLowerCase();
   const password = f.elements.password.value;
+  const invite = f.elements.invite.value.trim();
   const msg = $('#authMsg');
   msg.textContent = '';
   msg.classList.add('err');
   if (!USERNAME_RE.test(username)) { msg.textContent = T`用户名只能用英文字母和数字，3–20 位`; return; }
   if (password.length < 6) { msg.textContent = T`密码至少 6 位`; return; }
   if (authMode === 'signup' && password !== f.elements.password2.value) { msg.textContent = T`两次输入的密码不一样`; return; }
+  if (authMode === 'signup' && !invite) { setFieldMsg('invite', T`要有邀请码才能注册，找网站主人要一个`, 'err'); f.elements.invite.focus(); return; }
+  setFieldMsg('invite', '');
   await busy($('#authSubmit'), async () => {
     try {
       if (authMode === 'signup') {
-        if (await usernameTaken(username)) { msg.textContent = T`这个用户名已经有人用了，换一个吧`; return; }
-        const data = await must(sb.auth.signUp({ email: emailOf(username), password, options: { data: { username } } }));
+        const badInvite = () => setFieldMsg('invite', T`邀请码不对，或者已经用完、过期了`, 'err');
+        const [taken, valid] = await Promise.all([usernameTaken(username), inviteOk(invite)]);
+        if (taken) setFieldMsg('username', T`这个用户名已经有人用了，换一个吧`, 'err');
+        if (!valid) badInvite();
+        if (taken || !valid) return;
+        // 邀请码由数据库再检查一次（handle_new_user），网页上这一步只是为了说清楚哪里不对
+        const { data, error } = await sb.auth.signUp({ email: emailOf(username), password, options: { data: { username, invite } } });
+        if (error) {
+          // 数据库拒绝时 Supabase 不说原因：刚好被别人用完了最后一次的话，说邀请码的事，不要说成用户名重复
+          if (/Database error/i.test(error.message || '') && !(await inviteOk(invite))) { badInvite(); return; }
+          throw error;
+        }
         if (!data.session) { msg.textContent = T`注册成功，但还登不进去：请在 Supabase 里关掉 Confirm email`; return; }
         toast(T`注册成功，欢迎 ${username}`);
       } else {
@@ -2482,8 +2522,18 @@ async function changeAvatar(file) {
     }
     const path = `${me.id}/${uid()}.jpg`;
     const bucket = sb.storage.from(AVATAR_BUCKET);
+    // 每人最多留 5 张头像：先删掉以前没删干净的旧头像（现在用的这张等换好了再删）
+    const { data: olds } = await bucket.list(me.id);
+    const junk = (olds || []).map((o) => `${me.id}/${o.name}`).filter((x) => x !== me.avatar);
+    if (junk.length) await bucket.remove(junk);
     const up = await bucket.upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000', upsert: false });
-    if (up.error) throw (/Bucket not found/i.test(up.error.message || '') ? new Error(FRIENDS_HINT) : up.error);
+    if (up.error) {
+      const why = up.error.message || '';
+      if (/Bucket not found/i.test(why)) throw new Error(FRIENDS_HINT);
+      // 数据库不让传：多半是全站的空间满了，说清楚
+      if (/row-level security/i.test(why) && (await must(sb.rpc('photo_room')))?.full === 'site') throw new Error(SITE_FULL);
+      throw up.error;
+    }
     try {
       await must(sb.from('profiles').update({ avatar: path }).eq('id', me.id));
     } catch (e) {
@@ -3092,12 +3142,29 @@ async function deleteGroup(btn) {
   const n = state.myRestaurants.filter((r) => r.board_id === b.id).length;
   if (!confirm(T`解散「${b.name}」？\n\n里面所有的榜单、${n} 个标签、图片、投票和留言都会删掉，所有组员都看不到了，不能恢复。`)) return;
   await act1(btn, async () => {
-    // 先删榜单和标签，再删图片文件（组没了以后就没有权限删文件了），最后删组
-    const rows = await must(sb.from('restaurants').select('photos').eq('board_id', b.id));
-    await must(sb.from('lists').delete().eq('board_id', b.id));
-    await removePhotoFiles(rows.flatMap((r) => r.photos || []));
-    await must(sb.from('boards').delete().eq('id', b.id));
+    try {
+      await emptyAndDeleteGroup(b.id);
+    } catch (e) {
+      await loadAll().catch((err) => console.warn(err)); // 可能已经删了一部分：页面上换成现在的样子
+      throw e;
+    }
   }, T`「${b.name}」解散了`);
+}
+
+async function emptyAndDeleteGroup(id) {
+  // 先删榜单和标签，再把这个组的图片文件夹清空（包括传了没用上的），最后删组：组员、邀请、留言跟着一起没了。
+  // 组没了以后就没有权限删文件了，所以文件没删完的话数据库不让删组；中间断了，再点一次「解散」会接着删
+  await must(sb.rpc('group_files', { b: id })); // 数据库还没升级的话在这里就停下，什么都不删
+  await must(sb.from('lists').delete().eq('board_id', id));
+  let last = '';
+  for (;;) {
+    const files = await must(sb.rpc('group_files', { b: id })); // 一次最多 1000 个
+    if (!files.length) break;
+    if (files.join() === last) throw new Error(T`有图片没删掉，请再点一次「解散这个组」`);
+    last = files.join();
+    for (let i = 0; i < files.length; i += 100) await must(sb.storage.from(BUCKET).remove(files.slice(i, i + 100)));
+  }
+  await must(sb.from('boards').delete().eq('id', id));
 }
 
 // 某条留言在哪个组里（后来看不到那个组了，就只写「某个组」）

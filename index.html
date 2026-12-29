@@ -17,7 +17,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js / lang-en.js 以后，把下面 4 处 ?v= 后面的版本号一起改掉，浏览器就不会用旧缓存。
        平时的更新只加小数位：1.0 → 1.1 → … → 1.9 → 1.10；有大更新才升到 2.0 -->
-  <link rel="stylesheet" href="style.css?v=2.1">
+  <link rel="stylesheet" href="style.css?v=2.2">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -224,6 +224,11 @@
         <input name="password2" type="password" minlength="6" autocomplete="new-password">
         <span class="field-msg" data-for="password2" aria-live="polite"></span>
       </label>
+      <label class="field signup-only" hidden>
+        <span class="field-title">邀请码</span>
+        <input name="invite" maxlength="20" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX">
+        <span class="field-msg" data-for="invite" aria-live="polite"></span>
+      </label>
       <p id="authMsg" class="small field-msg" aria-live="polite"></p>
       <div class="sheet-foot">
         <button class="primary block" type="submit" id="authSubmit">登录</button>
@@ -280,7 +285,7 @@
   <!-- 提示条：popover 让它显示在打开着的弹窗上面 -->
   <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 
-  <script src="config.js?v=2.1"></script>
+  <script src="config.js?v=2.2"></script>
   <!-- 趁 supabase.js 还在下载，先和数据库建立连接，第一次打开快一点 -->
   <script>
     if (window.FOODRANK_CONFIG?.supabaseUrl) {
@@ -290,7 +295,7 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="lang-en.js?v=2.1"></script>
-  <script src="app.js?v=2.1"></script>
+  <script src="lang-en.js?v=2.2"></script>
+  <script src="app.js?v=2.2"></script>
 </body>
 </html>
