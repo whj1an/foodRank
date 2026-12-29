@@ -152,6 +152,9 @@
     @media (max-width: 480px) {
       .acts { margin-left: 0; }
       .banned, .reports { margin-left: 0; }
+      /* 手机上放不下三个按钮：按钮换到邀请码下面一行 */
+      #live li { flex-wrap: wrap; }
+      #live li > div { flex-basis: 100%; }
     }
     .confirm { margin: 12px 0 2px; padding: 14px; border: 1px solid var(--danger); border-radius: var(--radius); font-size: 14px; }
     .confirm ul { margin: 6px 0 12px; padding-left: 20px; background: none; border-radius: 0; list-style: disc; }
@@ -366,6 +369,9 @@
   }
 
   /* ---------- 邀请码 ---------- */
+  // 发给朋友的那句话：邀请码、哪天到期、网址、怎么注册
+  const inviteText = (code, until) => `锐评邀请码：${code}（${until}前有效） 打开 ${siteUrl} ，点「登录 / 注册」→「注册」`;
+
   async function refresh() {
     const all = await must(sb.rpc('list_invites'));
     const usable = (i) => i.uses < i.max_uses && new Date(i.expires_at) > new Date();
@@ -376,6 +382,7 @@
       el('div', {}, el('span', { className: 'code', textContent: i.code }),
         el('small', { textContent: [`还能用 ${i.max_uses - i.uses} 次`, `${dayOf(i.expires_at)}到期`, who(i)].filter(Boolean).join(' · ') })),
       el('button', { type: 'button', textContent: '复制', ariaLabel: `复制 ${i.code}`, onclick: () => copy(i.code, $('#makeMsg')) }),
+      el('button', { type: 'button', textContent: '连网址一起复制', ariaLabel: `连网址一起复制 ${i.code}`, onclick: () => copy(inviteText(i.code, dayOf(i.expires_at)), $('#makeMsg')) }),
       el('button', { type: 'button', className: 'cancel', textContent: '作废', ariaLabel: `作废 ${i.code}`, onclick: (e) => cancel(e.currentTarget, i) }),
     ))) : el('p', { className: 'empty', textContent: '没有。在上面生成一个' }));
     $('#oldTitle').hidden = !old.length;
@@ -772,7 +779,7 @@
     });
   };
   $('#copyCode').onclick = () => copy(fresh.code, $('#makeMsg'));
-  $('#copyAll').onclick = () => copy(`锐评邀请码：${fresh.code}（${fresh.until}前有效） 打开 ${siteUrl} ，点「登录 / 注册」→「注册」`, $('#makeMsg'));
+  $('#copyAll').onclick = () => copy(inviteText(fresh.code, fresh.until), $('#makeMsg'));
 
   if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) show('', 'config.js 还没填好');
   else if (!window.supabase?.createClient) show('', '加载 Supabase 失败，请检查网络后刷新页面');
