@@ -13,6 +13,8 @@
    ===================================================================== */
 
 const cfg = window.FOODRANK_CONFIG || {};
+// 现在是哪一版：就是 index.html 里 app.js?v= 后面的那个。换了版本，每个人都会收到一条「已更新到 …」
+const APP_VERSION = (new URL(document.currentScript?.src || location.href).searchParams.get('v') || '').replace(/^(?=\d)/, 'v');
 
 /* ---------- 语言：中文 / English ----------
    界面上的文字都写成 T`中文`。中文版原样显示；英文版到 lang-en.js 里按这句中文找翻译，
@@ -44,7 +46,7 @@ function T(strings, ...values) {
 // 换语言：记住，然后重新打开页面。网址也带上 ?lang=，这样记不住的时候（比如无痕模式）也能换
 function setLang(lang) {
   if (lang === LANG) return;
-  if (commentDraft?.text.trim() && !confirm(T`正在写的留言还没发，换语言会丢掉。继续吗？`)) return;
+  if ((commentDraft?.text.trim() || feedbackDraft.trim() || report.text.trim()) && !confirm(T`正在写的留言或者反馈还没发，换语言会丢掉。继续吗？`)) return;
   const busy = shrinkJob?.phase === 'run' || ['run', 'zip'].includes(backupJob?.phase);
   if (busy && !confirm(T`正在压缩图片或者打包备份，换语言会停下。继续吗？`)) return;
   lsSet(LANG_KEY, lang);
@@ -159,7 +161,7 @@ const MAX_GROUPS = 3; // 最多当几个组的组长、一个组最多几个人�
 const MAX_MEMBERS = 7;
 const SEARCH_FRIENDS = 8; // 好友超过这么多个，邀请的时候才显示搜索框
 const MAX_COMMENT = 120;
-const UPGRADE_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-limits.sql`;
+const UPGRADE_HINT = T`数据库还没升级：请先在 Supabase 运行 supabase/upgrade-messages.sql`;
 // 添加时「名称」框里的灰色提示字，每次随机一句
 const NAME_HINTS = [T`到此一游`, T`好吃么`, T`今天吃什么了`, T`饿！！！！`, T`饭！！！！`, T`请不要往排行榜里投毒`,
   T`我靠好饿`, T`你们今天想恶评点什么？`, T`好言难劝饿死鬼`, ':P', T`吃饱了？`];
@@ -178,6 +180,10 @@ const state = {
   myRestaurants: [], // 自己所有组里的标签（账户里的统计、设置、导出备份用这个）
   myVotes: new Map(), // 自己投过的票：标签 id → 1 / -1
   comments: [], commentsError: null, // 当前这份榜单下面的留言（包括回复）
+  newSince: new Map(), // 正在看的组里，每份榜单从什么时候开始算「NEW」：榜单 id → 毫秒（上次看的时间，见 open_list）
+  messages: null, // 消息：{ now, versions, comments, updates, invites, requests, feedback } 或者 { error }（见 my_messages）
+  msgSeen: new Set(), // 这次打开网页以后点开过的消息
+  limited: {}, // 看得到的人（包括自己）里面，哪些被处罚了：用户 id → ['limit', 'ban']（受限、封禁），见 limited_users
   loaded: false, loadedAt: 0, loadError: null,
 };
 let ratingStyle = STYLES.includes(lsGet(STYLE_KEY)) ? lsGet(STYLE_KEY) : 'tier';
@@ -195,8 +201,11 @@ let renaming = false; // 账户里正在改昵称
 let profileId = null; // 正在看谁的统计（点榜单标题旁边的头像）
 let commentDraft = null; // 正在写的留言：{ mode: 'new' 留言 | 'reply' 回复 | 'edit' 改, id, parentId, text, hint }
 let commentFocus = null; // 换到另一份榜单以后，要滚到哪条留言（设置 → 管理评论 → 去看看）
-let settingsView = 'main'; // 设置里在看哪一页：main / friends / groups / group（一个组）/ invite（邀请好友进这个组）/ comments / photos / backup
+let settingsView = 'main'; // 设置里在看哪一页：main / friends / groups / group（一个组）/ invite（邀请好友进这个组）/ comments / photos / backup / feedback
 let settingsData = null; // 管理评论：{ loading, error, mine: [...], all: [...], selected: Set, editingId, editText }
+let feedbackDraft = ''; // 正在写的反馈（关了设置再打开还在）
+const noReport = () => ({ id: null, comment: null, item: null, text: '' });
+let report = noReport(); // 正在写的举报：举报谁、哪条留言或者哪个标签（都没有就是举报这个人）、写了什么（关了再点同一个还在）
 let listEditing = null; // 编辑榜单里正在改名的那份：{ id, text }
 
 /* ---------- 工具 ---------- */
@@ -251,6 +260,17 @@ function shortDate(iso) {
   if (LANG === 'en') return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(thisYear ? {} : { year: 'numeric' }) });
   const md = `${d.getMonth() + 1}月${d.getDate()}日`;
   return thisYear ? md : `${d.getFullYear()}年${md}`;
+}
+// 「15:20」（英文版「3:20 PM」）
+const clock = (d) => (LANG === 'en' ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+// 日期加时间：「11月29日 15:20」；near = 今天、昨天的不写日期，写「今天 15:20」
+function dateTime(iso, near = false) {
+  const d = new Date(iso || NaN);
+  if (Number.isNaN(d.getTime())) return '';
+  const day = (back) => { const x = new Date(); x.setDate(x.getDate() - back); return x.toDateString() === d.toDateString(); };
+  const date = near && day(0) ? T`今天` : near && day(1) ? T`昨天` : shortDate(iso);
+  return `${date} ${clock(d)}`;
 }
 // 留言改过内容（数据库只在内容变了的时候更新 updated_at）
 const isEdited = (c) => Date.parse(c.updated_at) - Date.parse(c.created_at) > 1000;
@@ -347,6 +367,7 @@ function errMsg(e) {
   if (/profiles_nickname_check/i.test(m)) return T`昵称最多 ${MAX_NICK} 个字，也不能是空白`;
   if (/restaurants_photos_size_check/i.test(m)) return T`图片信息太长了，存不下`;
   if (/Invalid login credentials/i.test(m)) return T`用户名或密码不对`;
+  if (/user.*banned/i.test(m)) return T`这个账号由于违反规则已被封禁`;
   if (/already registered|already exists|profiles_username_key|Database error saving new user/i.test(m)) return T`这个用户名已经被注册了，换一个吧`;
   if (/Email not confirmed/i.test(m)) return T`这个网站还开着「邮箱确认」，请在 Supabase 里关掉 Confirm email`;
   if (/email.*invalid|invalid.*email/i.test(m)) return T`注册失败：Supabase 不接受内部邮箱格式，请看 README 的「常见问题」`;
@@ -360,6 +381,8 @@ function errMsg(e) {
   if (/mime type/i.test(m)) return T`这种图片格式不支持，请换成 JPG 或 PNG`;
   if (/restaurants_photos_check/i.test(m)) return T`图片数量超过了数据库的上限（是不是还没在 Supabase 运行 supabase/upgrade-photos-7.sql？）`;
   if (/Bucket not found/i.test(m)) return T`还没有建图片存储，请按 README 运行 schema.sql`;
+  if (/violates foreign key constraint/i.test(m)) return T`这里刚被删掉了，刷新一下再试`; // 比如正在添加标签，组长把组解散了
+  if (/deadlock detected|statement timeout/i.test(m)) return T`刚才太忙了，请再试一次`;
   if (/row-level security|permission denied/i.test(m)) return T`没有权限做这个操作`;
   if (/Failed to fetch|NetworkError|\bLoad failed|网络/i.test(m)) return T`网络连接失败，请检查网络`;
   return typeof EN?.[m] === 'string' ? EN[m] : m; // 数据库自己写的中文提示（schema.sql 里的 raise exception）也翻译
@@ -370,6 +393,20 @@ async function must(query) {
   if (error) throw error;
   return data;
 }
+
+// 全部拿来：Supabase 一次最多给 1000 行，多的不会报错，只是悄悄没了，所以满一页就接着拿下一页。
+// make 每次给一个新的查询；keys 合起来不重复，按它们排好才不会漏、也不会拿重
+const PAGE_ROWS = 1000;
+async function allRows(make, ...keys) {
+  const rows = [];
+  for (;;) {
+    const page = await must((keys.length ? keys : ['id']).reduce((q, k) => q.order(k), make()).range(rows.length, rows.length + PAGE_ROWS - 1));
+    rows.push(...page);
+    if (page.length < PAGE_ROWS) return rows;
+  }
+}
+// 拿不到也不影响别的：不报错，和直接查询一样给 { data, error }
+const tryRows = (...args) => allRows(...args).then((data) => ({ data, error: null }), (error) => ({ data: null, error }));
 
 // 按钮防重复提交
 async function busy(btn, fn) {
@@ -412,8 +449,8 @@ const boardTitle = (id = state.boardId) => boardOf(id)?.name || '';
 // 标签上写的名字：已经不在这个组里的人后面写「（离组）」
 const nameHere = (id) => (id && !state.members.some((m) => m.board_id === state.boardId && m.user_id === id) ? T`${nameOf(id)}（离组）` : nameOf(id));
 const isOwn = () => isMemberOf(state.boardId); // 在看自己的组
-const canEdit = isOwn; // 组员都能添加、排序
-const canVote = () => !!state.boardId && !isOwn(); // 只能给别人的组投票
+const canEdit = () => isOwn() && !readOnly(); // 组员都能添加、排序
+const canVote = () => !!state.boardId && !isOwn() && !readOnly(); // 只能给别人的组投票
 const friendIds = () => state.friendships.map((f) => (f.user_a === state.me?.id ? f.user_b : f.user_a));
 const friends = () => friendIds().map(profileOf).filter(Boolean).sort(byName);
 const incoming = () => state.requests.filter((r) => r.to_user === state.me?.id).sort(byCreated);
@@ -444,6 +481,9 @@ const inList = () => state.restaurants.filter((r) => r.list_id === listId);
 const rankedAt = (level, items = inList()) => items
   .filter((r) => r.level === level)
   .sort((a, b) => (b.ranked_at || '').localeCompare(a.ranked_at || '') || byCreated(a, b));
+// 上次看过这份榜单以后，别人新排的（自己排的不算）
+const isNew = (r) => r.level != null && r.ranked_by !== state.me?.id
+  && Date.parse(r.ranked_at) > (state.newSince.get(r.list_id) ?? Infinity);
 const poolItems = (items = inList()) => items.filter((r) => r.level == null).sort(byCreated);
 // 编辑模式里某一档（null = 待评区）放着的：只有这次从待评区拖出来的
 const editItems = (level) => editing.ids
@@ -466,6 +506,8 @@ const LOCK_ICON = '<svg class="lock" viewBox="0 0 16 16" aria-hidden="true"><rec
 const CROWN_ICON = '<svg class="crown" viewBox="0 0 20 16" aria-hidden="true"><path d="M2.5 14 1.2 4.4l4.9 3.4L10 1.5l3.9 6.3 4.9-3.4L17.5 14z" fill="#ffc93c" stroke="#7a5200" stroke-width="1.2" stroke-linejoin="round"/></svg>';
 const STAR_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.4 2 4.3 4.7.6-3.5 3.2.9 4.7L8 11.9l-4.1 2.3.9-4.7L1.3 6.3 6 5.7z" fill="#ffc93c"/></svg>';
 const CARET_ICON = '<svg class="caret" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const NOTICE_ICON = '<svg viewBox="0 0 16 16"><path d="M2.5 6.5v3h2l5 3v-9l-5 3zM12 6.2c.9.9.9 2.7 0 3.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'; // 开发者发来的消息
+const UPDATE_ICON = '<svg viewBox="0 0 16 16"><path d="M8 13V3.5M4 7.2l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const DOTS_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><g fill="currentColor"><circle cx="3" cy="8" r="1.4"/><circle cx="8" cy="8" r="1.4"/><circle cx="13" cy="8" r="1.4"/></g></svg>';
 const CHEVRON = '<svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const BACK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M7.5 2.5 4 6l3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -563,6 +605,7 @@ function configProblem() {
 }
 
 function init() {
+  $('#version').textContent = APP_VERSION; // 页面最下面的小字
   translatePage();
   bindEvents();
   const problem = configProblem();
@@ -591,6 +634,8 @@ async function onSession(session) {
   sessionSeen = true;
   if (editing) exitEdit();
   state.user = user; // null = 没登录
+  feedbackDraft = '';
+  report = noReport();
   await loadAll();
 }
 
@@ -598,7 +643,26 @@ async function onSession(session) {
 const NO_DATA = () => ({
   me: null, profiles: [], boards: [], members: [], lists: [], friendships: [], requests: [], invites: [], remarks: new Map(),
   boardId: null, visit: null, restaurants: [], myRestaurants: [], myVotes: new Map(), comments: [], commentsError: null, loadError: null,
+  newSince: new Map(), messages: null, msgSeen: new Set(), limited: {},
 });
+
+// 看得到的人、组、榜单，还有好友和邀请（都不大），一起拿
+async function fetchBasics() {
+  const tables = { profiles: ['id'], boards: ['id'], board_members: ['board_id', 'user_id'], lists: ['id'], friendships: ['user_a', 'user_b'],
+    friend_requests: ['from_user', 'to_user'], group_invites: ['board_id', 'user_id'], friend_remarks: ['friend_id'] };
+  const [profiles, boards, members, lists, friendships, requests, invites, remarks, limited] = await Promise.all([
+    ...Object.entries(tables).map(([t, keys]) => allRows(() => sb.from(t).select('*'), ...keys)),
+    sb.rpc('limited_users').then(({ data }) => data || {}), // 拿不到就当没有，写的时候数据库还会检查
+  ]);
+  return { me: profiles.find((p) => p.id === state.user?.id) || null, profiles, boards, members, lists, friendships, requests, invites, limited,
+    remarks: new Map(remarks.map((r) => [r.friend_id, r.remark])) };
+}
+
+// 被封禁了：退出登录，说明原因（登录凭证到期之前，网页可能还开着）
+async function leaveBanned() {
+  await sb.auth.signOut({ scope: 'local' }).catch((e) => console.warn(e));
+  toast(T`这个账号由于违反规则已被封禁`, true);
+}
 
 // 显示什么：网址里有 ?g= 就看这个组，有 ?u=用户名 就看这个人的主页；都没有就是自己的主页
 let loadSeq = 0;
@@ -609,13 +673,12 @@ async function loadAll() {
     if (!state.user) {
       Object.assign(state, NO_DATA());
     } else {
-      // 第一轮：看得到的人、组、榜单，还有好友和邀请（都不大），一起拿
-      const tables = ['profiles', 'boards', 'board_members', 'lists', 'friendships', 'friend_requests', 'group_invites', 'friend_remarks'];
-      const [profiles, boards, members, lists, friendships, requests, invites, remarks] = await Promise.all(tables.map((t) => must(sb.from(t).select('*'))));
+      // 第一轮：看得到的人、组、榜单、好友和邀请
+      const basics = await fetchBasics();
       if (seq !== loadSeq) return;
-      const me = profiles.find((p) => p.id === state.user.id) || null;
-      Object.assign(state, { me, profiles, boards, members, lists, friendships, requests, invites,
-        remarks: new Map(remarks.map((r) => [r.friend_id, r.remark])) });
+      if (basics.limited[state.user.id]?.includes('ban')) { await leaveBanned(); return; }
+      Object.assign(state, basics);
+      const { me, profiles } = basics;
       const mine = myBoards();
       const wantBoard = urlParam('g') || urlParam('b');
       const wantUser = urlParam('u');
@@ -628,12 +691,16 @@ async function loadAll() {
         const p = profiles.find((x) => x.username === wantUser && (x.id === me?.id || friendIds().includes(x.id)));
         if (p) visit = p.id; else addName = wantUser;
       }
-      // 第二轮：正在看的组和自己所有组的标签（一个组查一次）；正在看的组的留言；自己投过的票
+      // 第二轮：正在看的组和自己所有组的标签（一个组查一次）；正在看的组的留言；自己投过的票；
+      // 记下现在看过这份榜单了，顺便问从什么时候开始算「NEW」；消息
       const ids = [...new Set([boardId, ...mine.map((b) => b.id)])].filter(Boolean);
-      const [rows, talk, votes] = await Promise.all([
-        Promise.all(ids.map((id) => must(sb.from('restaurants').select('*').eq('board_id', id)))),
-        boardId ? sb.from('comments').select('*').eq('board_id', boardId) : { data: [], error: null }, // 留言拿不到不影响看榜单
-        sb.from('votes').select('restaurant_id,value'),
+      const openId = boardId && pickList(boardId);
+      const [rows, talk, votes, seen, news] = await Promise.all([
+        Promise.all(ids.map((id) => allRows(() => sb.from('restaurants').select('*').eq('board_id', id)))),
+        boardId ? tryRows(() => sb.from('comments').select('*').eq('board_id', boardId)) : { data: [], error: null }, // 留言拿不到不影响看榜单
+        tryRows(() => sb.from('votes').select('restaurant_id,value'), 'restaurant_id'),
+        openId ? sb.rpc('open_list', { l: openId }) : { data: null, error: null },
+        sb.rpc('my_messages'),
       ]);
       if (seq !== loadSeq) return;
       if (!me) toast(T`没找到你的用户资料，请确认已经运行了最新的 schema.sql`, true);
@@ -641,6 +708,9 @@ async function loadAll() {
       if (missing) toast(missing, true);
       if (talk.error) console.warn('留言加载失败', talk.error);
       if (votes.error) console.warn('投票加载失败', votes.error);
+      if (seen.error) console.warn('没能记下看过这份榜单', seen.error);
+      setMessages(news);
+      if (openId && !seen.error) listSeen(openId);
       const byBoard = new Map(ids.map((id, k) => [id, rows[k]]));
       Object.assign(state, {
         boardId,
@@ -649,6 +719,7 @@ async function loadAll() {
         myRestaurants: mine.flatMap((b) => byBoard.get(b.id)),
         myVotes: new Map((votes.data || []).map((v) => [v.restaurant_id, v.value])),
         comments: talk.data || [], commentsError: talk.error ? errMsg(talk.error) : null,
+        newSince: sinceMap(seen.data),
         loadError: null,
       });
     }
@@ -677,10 +748,23 @@ function openFriends(name = '') {
   toast(T`你们还不是好友，点「发送申请」加 ${name}`);
 }
 
+const sinceMap = (data) => new Map(Object.entries(data || {}).map(([id, at]) => [id, Date.parse(at)]));
+// 换到同一个组的另一份榜单：也记下看过了
+async function visitList(id) {
+  const boardId = state.boardId;
+  const { data, error } = await sb.rpc('open_list', { l: id });
+  if (error) { console.warn('没能记下看过这份榜单', error); return; }
+  if (boardId !== state.boardId) return;
+  state.newSince = sinceMap(data);
+  listSeen(id);
+  renderChrome();
+  if (!editing) renderBoard();
+}
+
 // 只重新拿这个组的标签（排完序、编辑之前用；比整个重新加载快）
 async function refreshRestaurants() {
   const boardId = state.boardId;
-  const rows = await must(sb.from('restaurants').select('*').eq('board_id', boardId));
+  const rows = await allRows(() => sb.from('restaurants').select('*').eq('board_id', boardId));
   if (boardId !== state.boardId) return;
   state.restaurants = rows;
   if (isOwn()) state.myRestaurants = [...state.myRestaurants.filter((r) => r.board_id !== boardId), ...rows];
@@ -690,7 +774,7 @@ async function refreshRestaurants() {
 // 只重新拿这份榜单的留言
 async function refreshComments() {
   const boardId = state.boardId;
-  const { data, error } = await sb.from('comments').select('*').eq('board_id', boardId);
+  const { data, error } = await tryRows(() => sb.from('comments').select('*').eq('board_id', boardId));
   if (boardId !== state.boardId) return;
   if (error) state.commentsError = errMsg(error);
   else { state.comments = data || []; state.commentsError = null; }
@@ -730,6 +814,7 @@ function renderAll() {
   if ($('#listDialog').open && !isLeader()) closeSheet($('#listDialog'));
   if ($('#groupDialog').open && !state.me) closeSheet($('#groupDialog'));
   if ($('#profileDialog').open) renderProfile();
+  if ($('#msgDialog').open) state.me ? renderMessages() : closeSheet($('#msgDialog'));
 }
 
 function renderChrome() {
@@ -751,6 +836,10 @@ function renderChrome() {
   const visit = profileOf(state.visit);
   $('#ownerBar').hidden = none && !visit;
   $('#listHead').hidden = !!visit;
+  $('#ownerLimited').hidden = !visit || !limitText(visit.id);
+  $('#ownerLimited').textContent = visit ? limitText(visit.id) : '';
+  if (visit) $('#ownerLimited').dataset.limited = visit.id;
+  document.body.classList.toggle('read-only', readOnly());
   // 回自己主页的按钮。手机底部有「主页」，所以自己的组里只在电脑上显示（.desk）
   $('#backMine').hidden = visit === me;
   $('#backMine').classList.toggle('desk', isOwn());
@@ -785,6 +874,12 @@ function renderChrome() {
   $('#friendsBtn').classList.toggle('has-dot', myInvites().length > 0);
   $('#peopleBtn').classList.toggle('has-dot', incoming().length > 0);
   document.body.classList.toggle('has-news', incoming().length + myInvites().length > 0);
+  // 消息按钮：有几条没看过
+  const unread = unreadCount();
+  $('#msgBtn').hidden = !me;
+  $('#msgBtn').setAttribute('aria-label', unread ? T`消息，${unread} 条没看过` : T`消息`);
+  $('#msgCount').hidden = !unread;
+  $('#msgCount').textContent = unread > 99 ? '99+' : unread;
   if (!$('#friendsMenu').hidden) renderFriendsMenu();
 }
 
@@ -792,7 +887,7 @@ function renderChrome() {
 function renderListMenu() {
   const lists = listsOf(state.boardId);
   const items = lists.map((l) => `<button type="button" role="menuitemradio" aria-checked="${l.id === listId}" data-list="${esc(l.id)}">`
-    + `<span class="mi-name">${esc(l.name)}</span></button>`).join('');
+    + `<span class="mi-name">${esc(l.name)}</span>${state.restaurants.some((r) => r.list_id === l.id && isNew(r)) ? NEW_TAG : ''}</button>`).join('');
   const add = isLeader()
     ? `${lists.length ? '<div class="menu-sep" role="separator"></div>' : ''}<button type="button" role="menuitem" class="menu-add" data-act="list-add"><span>${T`＋ 添加榜单`}</span></button>`
     : '';
@@ -824,6 +919,7 @@ function chooseList(id) {
   renderBoard();
   window.scrollTo({ top: 0 });
   animateBoard();
+  visitList(id);
 }
 
 /* ---------- 组下拉框：自己在的组（好友的组在好友页里，点好友右边的「N 个组」展开） ---------- */
@@ -854,13 +950,18 @@ function closeFriendsMenu() {
 function closeMenus() {
   closeListMenu();
   closeFriendsMenu();
+  closePressMenu();
 }
+
+const NEW_TAG = '<span class="new-tag">NEW</span>';
 
 function chip(r, hit = false) {
   const cover = coverOf(r);
+  const fresh = !editing && isNew(r);
+  const label = fresh ? T`${esc(r.name)}，新排的` : esc(r.name);
   return `<button type="button" class="chip${cover ? '' : ' nophoto'}${hit ? ' hit' : ''}" data-id="${esc(r.id)}"`
-    + `${cover ? ` style="background-image:${esc(cssUrl(cover))}"` : ''} aria-label="${esc(r.name)}" title="${esc(r.name)}">`
-    + `<span class="nm">${esc(r.name)}</span></button>`;
+    + `${cover ? ` style="background-image:${esc(cssUrl(cover))}"` : ''} aria-label="${label}" title="${esc(r.name)}">`
+    + `${fresh ? NEW_TAG : ''}<span class="nm">${esc(r.name)}</span></button>`;
 }
 
 function matches(r, q) {
@@ -1044,13 +1145,20 @@ function renderDetail() {
   const details = (r.details || []).length
     ? `<div class="d-details">${r.details.map((d) => `<p>${esc(d)}</p>`).join('')}</div>`
     : `<p class="d-details muted small">${T`还没有写细节`}</p>`;
-  const meta = T`由 ${esc(nameHere(r.created_by))} 添加 · ${r.level ? T`由 ${esc(nameHere(r.ranked_by))} 排序（${esc(levelLabel(r.level, 'tier'))} / ${LETTERS[r.level]} / ${r.level}）` : T`还没排序`}`;
+  // 谁什么时候添加的、谁什么时候排的，各写一行
+  const line = (text, at) => `<span><span>${text}</span>${dateTime(at) ? `<time datetime="${esc(at)}">${dateTime(at)}</time>` : ''}</span>`;
+  const meta = line(T`由 ${esc(nameHere(r.created_by))} 添加`, r.created_at)
+    + (r.level ? line(T`由 ${esc(nameHere(r.ranked_by))} 排序（${esc(levelLabel(r.level, 'tier'))} / ${LETTERS[r.level]} / ${r.level}）`, r.ranked_at) : line(T`还没排序`));
   const actions = canEdit()
     ? `<div class="d-actions">
         <button type="button" class="ghost small-btn" data-act="edit">${T`编辑`}</button>
         ${r.level ? `<button type="button" class="ghost small-btn" data-act="unrank">${T`放回待评`}</button>` : ''}
         <button type="button" class="danger small-btn" data-act="delete">${T`删除`}</button>
       </div>`
+    : '';
+  // 别人添加的标签：最下面有个小小的「举报」
+  const flag = state.me && profileOf(r.created_by) && r.created_by !== state.me.id
+    ? `<p class="d-report"><button type="button" class="link" data-act="report" data-id="${esc(r.created_by)}" data-item="${esc(r.id)}">${T`举报`}</button></p>`
     : '';
   $('#detailBody').innerHTML = `
     <div class="d-head">
@@ -1069,7 +1177,8 @@ function renderDetail() {
       <p class="d-meta">${meta}</p>
       ${isClosed() ? '' : votesHtml(r)}
     </div>
-    ${actions}`;
+    ${actions}
+    ${flag}`;
   // 点一下图片（不是滑动）就全屏看大图。数据刷新、重新画的时候停在原来那一张
   const keep = detailCarousel?.rid === r.id ? detailCarousel.index() : 0;
   detailCarousel = n
@@ -1084,7 +1193,7 @@ function votesHtml(r) {
   const can = canVote();
   const n = r.score || 0;
   const dis = can ? '' : ' disabled';
-  return `<div class="votes${can ? '' : ' readonly'}" id="votes" data-id="${esc(r.id)}"${can ? '' : ` title="${T`自己的榜单不能投票，这是别人投的总分`}"`}>`
+  return `<div class="votes${can ? '' : ' readonly'}" id="votes" data-id="${esc(r.id)}"${!isOwn() ? '' : ` title="${T`自己的榜单不能投票，这是别人投的总分`}"`}>`
     + `<button type="button" class="vote up" data-vote="1" aria-pressed="${mine === 1}" aria-label="${T`赞同`}"${dis}>${THUMB_UP}</button>`
     + `<span class="vote-n${n > 0 ? ' pos' : n < 0 ? ' neg' : ''}" aria-label="${T`总分 ${n}`}">${n}</span>`
     + `<button type="button" class="vote down" data-vote="-1" aria-pressed="${mine === -1}" aria-label="${T`反对`}"${dis}>${THUMB_DOWN}</button>`
@@ -2043,6 +2152,35 @@ async function submitEditor(e) {
   });
 }
 
+/* ---------- 受限和封禁 ----------
+   网站主人在管理页面里处罚的。受限 = 完全只能看：下面这些按钮变淡，点了只提示一句（数据库也会拦）；封禁 = 登录不了 */
+const WRITE_ACTS = ['add', 'group-new', 'list-add', 'list-rename', 'list-delete', 'avatar', 'rename', 'report',
+  'comment', 'comment-reply', 'comment-edit', 'comment-delete', 'cm-edit', 'cm-delete-one', 'cm-delete',
+  'fr-add', 'fr-requests', 'fr-accept', 'fr-decline', 'fr-cancel', 'fr-remark', 'fr-remove', 'inv-accept', 'inv-decline',
+  'grp-invite', 'inv-send', 'inv-cancel', 'grp-vis', 'kick', 'grp-leave', 'grp-delete', 'shrink-start'];
+const WRITES = [...WRITE_ACTS.map((a) => `[data-act="${a}"]`), '#friendAddForm', '#groupAddForm', '#groupNameForm', '#listAddForm'].join();
+const OPEN_FORMS = ['authForm', 'passwordForm', 'feedbackForm']; // 受限了也能用的
+const readOnly = () => !!state.limited[state.me?.id]?.includes('limit');
+const limitText = (id) => { // 只写一个：封禁了的（不管有没有受限）写「封禁」
+  const kinds = state.limited[id] || [];
+  return kinds.includes('ban') ? T`封禁` : kinds.length ? T`受限` : '';
+};
+const limitHtml = (id) => (limitText(id) ? `<button type="button" class="owner-limited" data-limited="${esc(id)}">${limitText(id)}</button>` : '');
+
+// 点红色的「受限」「封禁」：说明是怎么回事
+function explainLimit(id) {
+  toast(id === state.me?.id ? T`你的账号由于违反规则已被限制，只能看，有问题可以在「设置 → 反馈」里说`
+    : state.limited[id]?.includes('ban') ? T`该用户由于违反规则已被封禁` : T`该用户由于违反规则已被限制`, true);
+}
+
+function stopWrites(e) {
+  if (!readOnly()) return;
+  if (e.type === 'submit' ? OPEN_FORMS.includes(e.target.id) : !e.target.closest(WRITES)) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  explainLimit(state.me.id);
+}
+
 /* ---------- 编辑模式（拖动排序） ---------- */
 async function enterEdit() {
   if (!canEdit() || editing) return;
@@ -2380,7 +2518,7 @@ function renderAccount() {
         <button type="submit" class="primary small-btn" id="renameSubmit">${T`保存`}</button>
         <button type="button" class="ghost small-btn" data-act="rename-cancel">${T`取消`}</button>
       </form>`
-    : `<div class="acct-name"><h2 id="accountName">${esc(displayName(me))}</h2>
+    : `<div class="acct-name"><h2 id="accountName">${esc(displayName(me))}</h2>${limitHtml(me.id)}
         <button type="button" class="link small" data-act="rename">${T`改名`}</button></div>`;
   $('#accountBody').innerHTML = `
     <div class="sheet-head">
@@ -2429,25 +2567,72 @@ function addFriendHtml(p) {
 
 function renderProfile() {
   const p = profileOf(profileId);
-  if (!p || !membersOf().some((m) => m.id === p.id)) { closeSheet($('#profileDialog')); return; }
-  const role = boardOf().leader_id === p.id ? T`组长` : LANG === 'en' ? 'Member' : '成员';
+  if (!p || !boardOf()) { closeSheet($('#profileDialog')); return; }
+  const mine = p.id === state.me?.id;
+  const member = membersOf().some((m) => m.id === p.id);
+  const role = boardOf().leader_id === p.id ? T`组长` : !member ? T`不是组员` : LANG === 'en' ? 'Member' : '成员';
+  // 只是来留言的人：没有标签可以统计，写 TA 在这里留了几条言
+  const used = member || state.restaurants.some((r) => r.created_by === p.id || r.ranked_by === p.id);
   $('#profileBody').innerHTML = `
     <div class="sheet-head">
       <div class="acct-head">
         <button type="button" class="avatar-btn view" data-act="avatar-view" data-id="${esc(p.id)}" aria-label="${T`查看大图`}" title="${T`查看大图`}">${avatarHtml(p, 'ava-lg')}</button>
         <div class="acct-names">
-          <div class="acct-name"><h2 id="profileName">${esc(displayName(p))}</h2></div>
+          <div class="acct-name"><h2 id="profileName">${esc(displayName(p))}</h2>${limitHtml(p.id)}</div>
           <p class="muted small">${T`用户名 ${esc(p.username)}`}</p>
         </div>
       </div>
       <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button>
     </div>
-    ${statsHtml(state.restaurants, p, {
+    ${used ? statsHtml(state.restaurants, p, {
     parts: listsOf(state.boardId),
     totalLabel: T`在「${boardOf().name}」里添加过的`,
-  })}
+  }) : `<div class="acct-stats"><div class="big">${state.comments.filter((c) => c.author_id === p.id).length}</div>
+      <div class="muted small">${T`在「${esc(boardOf().name)}」里的留言`}</div></div>`}
+    ${mine || friendIds().includes(p.id) ? `<button type="button" class="ghost block" data-go-user="${esc(p.id)}">${T`浏览主页`}</button>` : ''}
     ${addFriendHtml(p)}
-    <p class="acct-foot">${role}</p>`;
+    <p class="acct-foot">${role}${mine ? '' : ` · <button type="button" class="link" data-act="report" data-id="${esc(p.id)}">${T`举报`}</button>`}</p>`;
+}
+
+/* ---------- 举报 ----------
+   举报一个人（在 TA 的卡片上）、一条留言（长按那条留言）或者一个标签（细节最下面）。
+   留言和标签，数据库会记下当时的文字。和反馈放在一起（send_feedback 的 about / comment_id / item_id），只有网站主人在管理页面里看得到，对方不知道 */
+function openReport(id, { comment = null, item = null } = {}) {
+  const p = profileOf(id);
+  if (!p) return;
+  const said = state.comments.find((c) => c.id === comment);
+  const r = byId(item);
+  if (comment && !said) { toast(T`评论已消失`, true); return; }
+  if (item && !r) { toast(T`这个标签已经不在了`, true); return; }
+  if (report.id !== id || report.comment !== comment || report.item !== item) report = { ...noReport(), id, comment, item };
+  const who = esc(displayName(p));
+  const title = said ? T`举报 ${who} 的留言` : r ? T`举报 ${who} 添加的标签` : T`举报 ${who}`;
+  const quote = said ? said.body : r ? r.name : '';
+  $('#reportBody').innerHTML = `
+    <div class="sheet-head"><h2 id="reportTitle">${title}</h2>
+      <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button></div>
+    ${quote ? `<blockquote class="c-quote">${esc(quote)}</blockquote>` : ''}
+    <form class="c-form" id="reportForm" novalidate>
+      <textarea name="body" rows="5" maxlength="${MAX_FEEDBACK}" placeholder="${T`发生了什么？比如违法内容、骚扰、广告`}" aria-label="${T`举报的原因`}">${esc(report.text)}</textarea>
+      <div class="c-form-foot">
+        <span class="count">${report.text.length}/${MAX_FEEDBACK}</span>
+        <button type="submit" class="primary small-btn" id="reportSubmit">${T`提交`}</button>
+      </div>
+    </form>
+    <p class="set-note">${T`只有开发者看得到内容和举报人，不会告诉别人`}</p>`;
+  openSheet($('#reportDialog'));
+}
+
+async function sendReport(e) {
+  e.preventDefault();
+  const what = report.text.trim();
+  if (!what) { toast(T`先写点什么`, true); return; }
+  await busy($('#reportSubmit'), async () => {
+    await must(sb.rpc('send_feedback', { what, app_version: APP_VERSION, about: report.id, comment_id: report.comment, item_id: report.item }));
+    report = noReport();
+    closeSheet($('#reportDialog'));
+    toast(T`收到了，谢谢你的举报`);
+  });
 }
 
 // 点卡片上的头像看大图；没换过头像的，就把名字的第一个字放大
@@ -2662,6 +2847,7 @@ function renderSettings() {
   else if (settingsView === 'comments') body.innerHTML = settingsCommentsHtml();
   else if (settingsView === 'photos') body.innerHTML = settingsPhotosHtml();
   else if (settingsView === 'backup') body.innerHTML = settingsBackupHtml();
+  else if (settingsView === 'feedback') body.innerHTML = settingsFeedbackHtml();
   else body.innerHTML = settingsMainHtml();
   $$('[data-keep]', body).forEach((el) => {
     if (!typed.has(el.dataset.keep)) return;
@@ -2723,6 +2909,10 @@ function settingsMainHtml() {
     <div class="set-list">
       <button type="button" class="set-row" data-act="set-photos"><span class="set-name">${T`压缩以前的大图`}</span><span class="set-val">${esc(shrinkSummary())}</span>${CHEVRON}</button>
     </div>
+    <p class="set-group">${T`帮助`}</p>
+    <div class="set-list">
+      <button type="button" class="set-row" data-act="set-feedback"><span class="set-name">${T`反馈`}</span><span class="set-val">${T`提建议、说问题`}</span>${CHEVRON}</button>
+    </div>
     <p class="set-group">${T`账户`}</p>
     <div class="set-list">
       <button type="button" class="set-row" data-act="password"><span class="set-name">${T`改密码`}</span>${CHEVRON}</button>
@@ -2730,6 +2920,38 @@ function settingsMainHtml() {
       <button type="button" class="set-row danger-row" data-act="logout"><span class="set-name">${T`退出登录`}</span></button>
     </div>
     <p class="set-foot">${T`登录的账号：${esc(me.username)}`}</p>`;
+}
+
+/* ---------- 设置 → 反馈 ----------
+   谁都能写。收到的只有网站主人看得到：TA 会收到消息，点了去管理页面（admin.html）看和删 */
+const MAX_FEEDBACK = 500;
+// 写反馈的人：不一定是主人的好友，看不到资料的话用一起拿来的名字
+const feedbackFrom = (f) => profileOf(f.user_id) || { id: f.user_id, username: f.username, nickname: f.nickname };
+const reportedIn = (f) => profileOf(f.about) || { id: f.about, username: f.about_username, nickname: f.about_nickname };
+
+function settingsFeedbackHtml() {
+  return `${settingsHead(T`反馈`)}
+    <form class="c-form" id="feedbackForm" novalidate>
+      <textarea name="body" rows="5" maxlength="${MAX_FEEDBACK}" data-keep="feedback" placeholder="${T`BUG、显示错误、拓展功能建议等`}" aria-label="${T`反馈`}">${esc(feedbackDraft)}</textarea>
+      <div class="c-form-foot">
+        <span class="count">${feedbackDraft.length}/${MAX_FEEDBACK}</span>
+        <button type="submit" class="primary small-btn" id="feedbackSubmit">${T`发送`}</button>
+      </div>
+    </form>
+    <p class="set-note">${T`将网页问题或建议提供给开发者`}</p>`;
+}
+
+async function sendFeedback(e) {
+  e.preventDefault();
+  const body = feedbackDraft.trim();
+  if (!body) { toast(T`先写点什么`, true); return; }
+  await busy($('#feedbackSubmit'), async () => {
+    await must(sb.rpc('send_feedback', { what: body, app_version: APP_VERSION }));
+    feedbackDraft = '';
+    const box = $('#feedbackForm')?.elements.body;
+    if (box) { box.value = ''; $('#feedbackForm .count').textContent = `0/${MAX_FEEDBACK}`; }
+    toast(T`收到了，谢谢你的反馈`);
+  });
 }
 
 /* ---------- 设置 → 好友 ----------
@@ -3222,9 +3444,9 @@ async function loadMyComments() {
   if (!state.me) return;
   const d = settingsData || (settingsData = { loading: true, mine: [], all: [], selected: new Set(), editingId: null, editText: null });
   try {
-    const mine = await must(sb.from('comments').select('*').eq('author_id', state.me.id));
+    const mine = await allRows(() => sb.from('comments').select('*').eq('author_id', state.me.id));
     const boards = [...new Set(mine.map((c) => c.board_id))];
-    const all = boards.length ? await must(sb.from('comments').select('id,parent_id,board_id,author_id').in('board_id', boards)) : [];
+    const all = boards.length ? await allRows(() => sb.from('comments').select('id,parent_id,board_id,author_id').in('board_id', boards)) : [];
     if (settingsData !== d) return; // 设置已经关了
     const ids = new Set(mine.map((c) => c.id));
     Object.assign(d, { loading: false, error: null, mine, all, selected: new Set([...d.selected].filter((id) => ids.has(id))) });
@@ -3790,7 +4012,7 @@ function settingsBackupHtml() {
 /* ---------- 留言（锐评锐评）：在页面最下面 ----------
    在好友的组里可以留很多条（每条最多 120 字的纯文字），每条下面都能回复（自己的组里也能回复别人）；
    自己写的能改（改过的后面写「已编辑」）、能删（回复它的一起删掉），别人留在你组里的你删不了。
-   点头像或名字去看留言的人的主页。正在回复的那条被作者删了：提示「评论已消失」。 */
+   点头像或名字看这个人在这个组里的统计（卡片上能去 TA 的主页）；长按别人的留言可以举报。正在回复的那条被作者删了：提示「评论已消失」。 */
 function renderComments() {
   const box = $('#comments');
   if (!state.loaded || !state.boardId || state.loadError) { box.hidden = true; return; }
@@ -3841,14 +4063,14 @@ function threadHtml(root, replies, byIdC) {
 function commentHtml(c, { reply = false, to = null } = {}) {
   const a = profileOf(c.author_id);
   const name = esc(displayName(a));
-  const go = a ? ` data-go-user="${esc(a.id)}"` : ' disabled';
+  const go = a ? ` data-profile="${esc(a.id)}"` : ' disabled';
   const mine = state.me && c.author_id === state.me.id;
   const toA = to ? profileOf(to.author_id) : null;
   const toHtml = to
-    ? `<span class="c-to">${T`回复 ${`<button type="button" class="c-at"${toA ? ` data-go-user="${esc(toA.id)}"` : ' disabled'}>@${esc(displayName(toA))}</button>`}`}</span>`
+    ? `<span class="c-to">${T`回复 ${`<button type="button" class="c-at"${toA ? ` data-profile="${esc(toA.id)}"` : ' disabled'}>@${esc(displayName(toA))}</button>`}`}</span>`
     : '';
-  return `<article class="c-item${reply ? ' c-reply' : ''}" data-id="${esc(c.id)}">
-    <button type="button" class="c-ava"${go} aria-label="${T`去看 ${name} 的主页`}">${avatarHtml(a)}</button>
+  return `<article class="c-item${reply ? ' c-reply' : ''}" data-id="${esc(c.id)}"${a && state.me && !mine ? ` data-other="${esc(a.id)}"` : ''}>
+    <button type="button" class="c-ava"${go} aria-label="${T`看 ${name} 的统计`}">${avatarHtml(a)}</button>
     <div class="c-main">
       <div class="c-meta"><button type="button" class="c-name"${go}>${name}</button>${toHtml}<span class="c-time">${esc(shortDate(c.created_at))}</span></div>
       <p class="c-body">${esc(c.body)}${isEdited(c) ? `<i class="c-edited">${T`（已编辑）`}</i>` : ''}</p>
@@ -3860,6 +4082,59 @@ function commentHtml(c, { reply = false, to = null } = {}) {
     </div>
   </article>`;
 }
+
+/* 长按别人的留言（手指，或者按住鼠标）半秒：在旁边跳出「举报」。手指动了就是在滑动页面，不算 */
+let press = null;
+
+function onPressDown(e) {
+  if (press) endPress();
+  closePressMenu();
+  const el = e.target.closest('.c-item[data-other]');
+  if (!el || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  press = { user: el.dataset.other, comment: el.dataset.id, pid: e.pointerId, touch: e.pointerType !== 'mouse', x: e.clientX, y: e.clientY, fired: false };
+  press.timer = setTimeout(openPressMenu, 500);
+  window.addEventListener('pointermove', onPressMove);
+  window.addEventListener('pointerup', onPressUp);
+  window.addEventListener('pointercancel', onPressUp);
+}
+
+function onPressMove(e) {
+  if (press && !press.fired && e.pointerId === press.pid && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) endPress();
+}
+
+function onPressUp(e) { if (press && e.pointerId === press.pid) endPress(); }
+
+function endPress() {
+  const p = press;
+  press = null;
+  clearTimeout(p.timer);
+  window.removeEventListener('pointermove', onPressMove);
+  window.removeEventListener('pointerup', onPressUp);
+  window.removeEventListener('pointercancel', onPressUp);
+  if (!p.fired) return;
+  // 松手也会算点了一下：不要因为这一下关掉「举报」，或者打开头像、回复。只管这一下
+  const skip = (e) => {
+    done();
+    if (!e.target.closest('#pressMenu')) { e.preventDefault(); e.stopPropagation(); }
+  };
+  const done = () => window.removeEventListener('click', skip, true);
+  window.addEventListener('click', skip, true);
+  setTimeout(done, 300);
+}
+
+function openPressMenu() {
+  press.fired = true;
+  const menu = $('#pressMenu');
+  menu.innerHTML = `<button type="button" role="menuitem" data-act="report" data-id="${esc(press.user)}" data-comment="${esc(press.comment)}">${T`举报`}</button>`;
+  menu.hidden = false;
+  // 放在手指上面一点，不被挡住，也不超出屏幕
+  const { offsetWidth: w, offsetHeight: h } = menu;
+  menu.style.left = `${Math.max(8, Math.min(press.x - w / 2, document.documentElement.clientWidth - w - 8))}px`;
+  menu.style.top = `${press.y - h - 14 > 8 ? press.y - h - 14 : press.y + 14}px`;
+  navigator.vibrate?.(10);
+}
+
+function closePressMenu() { $('#pressMenu').hidden = true; }
 
 function commentFormHtml() {
   const d = commentDraft;
@@ -3991,6 +4266,288 @@ async function deleteComment(btn) {
   });
 }
 
+/* ---------- 消息（右上角的铃铛） ----------
+   从上到下分三组：直接留在自己组里的言、直接回复自己的（别人之间互相回复不提醒）；好友（和同组的人）新排了什么；其他：网站更新了、开发者发来的消息（包括举报处理好了）、进组邀请、好友申请，网站主人还有别人写的反馈。
+   只显示没看过的：点开一条，或者打开过那份更新的榜单，就不再显示；「全部已读」一次全部去掉。
+   邀请和申请看过以后，答不答应还是在「组」「好友」里选 */
+// 放进刚拿到的消息。拿不到的话留着以前的；force = 正开着消息页，要说清楚为什么没有
+function setMessages({ data, error }, force = false) {
+  if (!error) { state.messages = data; dropSeen(); } else {
+    console.warn('消息加载失败', error);
+    if (force || !state.messages?.now) state.messages = { error: errMsg(error) };
+  }
+}
+
+// 去掉点开过的。刚点开时数据库可能还没记下，所以网页自己也记着
+const seenKey = (kind, x) => [kind, x.id || x.board_id || x.from_user, x.created_at].join(' ');
+function dropSeen() {
+  const m = state.messages;
+  const left = (kind) => (x) => !state.msgSeen.has(seenKey(kind, x));
+  m.comments = m.comments.filter(left('comment'));
+  m.invites = m.invites.filter(left('invite'));
+  m.requests = m.requests.filter(left('request'));
+  m.feedback = m.feedback.filter(left('feedback'));
+  m.notices = m.notices.filter(left('notice'));
+  // 刚注册的人还没有记录：现在就是最新的，不用告诉 TA 更新了
+  if (!m.versions) readVersion();
+}
+
+// 这一版更新了什么：点「已更新到 …」时显示。每次更新和 index.html 里的版本号一起改；
+// 这里的 version 前面带 v（index.html 里是 3.0，这里就是 v3.0）；对不上（只改了小地方，没写）就只说一句「一些小的改进和修复」
+const WHATS_NEW = { version: 'v3.0', items: () => [
+  [T`消息中心`, T`收到和你相关的内容提醒`],
+  [T`NEW 标记`, T`上次看过以后别人新排的标签，左上角会有 NEW`],
+  [T`添加和排序时间`, T`添加了标签的添加时间、排序时间`],
+  [T`反馈`, T`在「设置 → 反馈」里，有建议或者问题可以直接告诉开发者`],
+] };
+function openNews() {
+  const items = WHATS_NEW.version === APP_VERSION ? WHATS_NEW.items() : [];
+  setHtml($('#newsBody'), `<div class="sheet-head"><h2 id="newsTitle">${T`已更新到 ${esc(APP_VERSION)}`}</h2>
+      <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button></div>
+    ${items.length ? `<dl class="news">${items.map(([name, text]) => `<div><dt>${name}</dt><dd>${text}</dd></div>`).join('')}</dl>` : `<p class="news">${T`一些小的改进和修复`}</p>`}
+    <button type="button" class="primary news-ok" data-close autofocus>${T`知道了`}</button>`);
+  openSheet($('#newsDialog'));
+}
+// 开发者发来的消息：点开看全文，和更新细节用同一个弹窗
+const noticeTitle = (n) => (n.kind === 'report' ? T`举报处理结果` : T`开发者发来的消息`);
+const noticeText = (n) => (n.kind === 'report' ? T`你举报的 @${n.body} 违反了规则，已经处理了。谢谢你的举报！` : n.body);
+let openedNotice = null; // 正在看的那条；没有就是在看更新细节
+function openNotice(id) {
+  const n = state.messages.notices.find((x) => x.id === id);
+  if (!n) return;
+  openedNotice = id;
+  setHtml($('#newsBody'), `<div class="sheet-head"><h2 id="newsTitle">${noticeTitle(n)}</h2>
+      <button type="button" class="icon-btn" data-close aria-label="${T`关闭`}">×</button></div>
+    <div class="news"><p class="notice-text">${esc(noticeText(n))}</p>
+      <time class="msg-time" datetime="${esc(n.created_at)}">${dateTime(n.created_at, true)}</time>
+      ${n.kind === 'text' ? `<p class="muted small">${T`想回复的话，可以在「设置 → 反馈」里写`}</p>` : ''}</div>
+    <button type="button" class="primary news-ok" data-close autofocus>${T`知道了`}</button>`);
+  openSheet($('#newsDialog'));
+}
+
+// 关掉弹窗：这条消息就算看过了
+function closeNews() {
+  const id = openedNotice;
+  openedNotice = null;
+  if (!state.messages?.now) return;
+  if (id) { readMessage('notice', id); return; }
+  if (!isNewVersion()) return;
+  readVersion();
+  renderChrome();
+}
+
+// 「已更新到 …」：这个版本还没告诉过 TA
+const isNewVersion = () => !!APP_VERSION && !state.msgSeen.has(APP_VERSION) && !state.messages.versions.includes(APP_VERSION);
+async function readVersion() {
+  const m = state.messages;
+  m.versions = [...(m.versions || []), APP_VERSION];
+  state.msgSeen.add(APP_VERSION);
+  if (!APP_VERSION) return;
+  const { error } = await sb.rpc('read_version', { v: APP_VERSION });
+  if (error) console.warn('没能记下看过这个版本了', error);
+}
+
+// 打开过这份榜单：里面的更新都算看过了（数据库那边 open_list 已经记下）
+function listSeen(id) {
+  const m = state.messages;
+  if (m?.now) m.updates = m.updates.filter((r) => r.list_id !== id);
+}
+
+// 三组消息，每组里新的在前。好友新排的：一个人合成一条，下面按榜单分开写
+function messageGroups() {
+  const m = state.messages;
+  if (!m?.now) return [];
+  const bold = (text) => `<b>${esc(text)}</b>`;
+  const who = (id) => bold(nameOf(id));
+  const where = (id) => esc(whereOf(id));
+  const groupBy = (rows, key) => {
+    const map = new Map();
+    rows.forEach((r) => (map.get(r[key]) || map.set(r[key], []).get(r[key])).push(r));
+    return [...map.values()];
+  };
+  const newest = (x, y) => y.at.localeCompare(x.at);
+  const updates = [...m.updates].sort((x, y) => y.ranked_at.localeCompare(x.ranked_at));
+  return [
+    { key: 'comments', title: T`留言和回复`, items: m.comments.map((c) => ({ kind: 'comment', id: c.id, board: c.board_id, user: c.author_id, at: c.created_at,
+      title: c.to_me ? T`${who(c.author_id)} 在「${where(c.board_id)}」回复了你` : T`${who(c.author_id)} 在「${where(c.board_id)}」留言`, body: c.body })).sort(newest) },
+    { key: 'updates', title: T`标签更新`, items: groupBy(updates, 'ranked_by').map((rows) => ({ kind: 'update', user: rows[0].ranked_by, at: rows[0].ranked_at,
+      title: T`${who(rows[0].ranked_by)} 最近有 ${rows.length} 条更新`,
+      lists: groupBy(rows, 'list_id').map((part) => {
+        const list = state.lists.find((l) => l.id === part[0].list_id);
+        return { board: part[0].board_id, list: part[0].list_id, count: part.length,
+          name: `${where(part[0].board_id)}${list ? ` · ${esc(list.name)}` : ''}`, body: part.map((r) => r.name).join(T`、`) };
+      }) })) },
+    { key: 'others', title: T`其他消息`, items: [...(isNewVersion() ? [{ kind: 'version', icon: UPDATE_ICON, title: T`已更新到 ${bold(APP_VERSION)}`, body: T`点开看看更新了什么` }] : []),
+    ...m.notices.map((n) => ({ kind: 'notice', id: n.id, icon: NOTICE_ICON, at: n.created_at, title: bold(noticeTitle(n)), body: noticeText(n) })), ...[...m.invites.map((i) => ({ kind: 'invite', id: i.board_id, board: i.board_id, user: boardOf(i.board_id)?.leader_id, at: i.created_at,
+      title: T`${who(boardOf(i.board_id)?.leader_id)} 邀请你加入「${where(i.board_id)}」`, body: T`点这里去「组」里选择加入或拒绝` })),
+    ...m.requests.map((r) => ({ kind: 'request', id: r.from_user, user: r.from_user, at: r.created_at,
+      title: T`${who(r.from_user)} 想加你为好友`, body: T`点这里去「好友」里同意或拒绝` })),
+    ...m.feedback.map((f) => ({ kind: 'feedback', id: f.id, person: feedbackFrom(f), at: f.created_at, body: f.body,
+      title: f.about_owner ? T`${bold(displayName(feedbackFrom(f)))} 举报了你` : f.about ? T`${bold(displayName(feedbackFrom(f)))} 举报了 ${bold(displayName(reportedIn(f)))}` : T`${bold(displayName(feedbackFrom(f)))} 发来反馈` }))].sort(newest)] },
+  ].filter((g) => g.items.length);
+}
+
+// 几条消息：好友的更新一个人算一条
+const unreadCount = () => messageGroups().reduce((sum, g) => sum + g.items.length, 0);
+
+// 每组先显示最近几条，其他的点「展开 N 条」；不然留言一多，下面两组要翻很久
+const MSG_FIRST = 5;
+const msgMore = new Set(); // 展开了的组
+
+function messageHtml(x) {
+  const time = x.at ? `<time class="msg-time" datetime="${esc(x.at)}">${dateTime(x.at, true)}</time>` : '';
+  const go = (y) => `data-act="msg-go" data-kind="${x.kind}" data-id="${esc(y.id || '')}" data-board="${esc(y.board || '')}" data-list="${esc(y.list || '')}"`;
+  const ava = x.icon ? `<span class="ava" aria-hidden="true">${x.icon}</span>` : avatarHtml(x.person || profileOf(x.user));
+  if (x.kind !== 'update') {
+    return `<button type="button" class="msg" ${go(x)}>${ava}
+      <span class="msg-text"><span class="msg-title">${x.title}</span><span class="msg-body">${esc(x.body)}</span>${time}</span></button>`;
+  }
+  // 好友的更新：一份榜单一行，点哪行打开哪份；点上面的名字打开最近更新的那份
+  const part = (y) => `<button type="button" class="msg-part" ${go(y)}>
+      <span class="msg-text"><span class="msg-title">${T`在榜单「${y.name}」中更新了 ${y.count} 条`}</span><span class="msg-body">${esc(y.body)}</span></span>${CHEVRON}</button>`;
+  return `<div class="msg msg-friend"><button type="button" class="msg-top" ${go(x.lists[0])}>${ava}
+      <span class="msg-text"><span class="msg-title">${x.title}</span>${time}</span></button>
+      <div class="msg-parts">${x.lists.map(part).join('')}</div></div>`;
+}
+
+// 一条消息都没有：随机说一句。每次打开消息换一句，开着的时候不变
+let msgEmpty = '';
+const pickMsgEmpty = () => { msgEmpty = pick([T`没有新东西了`, '🕸️🕸️🕸️', T`空`, T`没有最新消息`, T`作者怎么还没更新`].filter((x) => x !== msgEmpty)); };
+
+function renderMessages() {
+  const m = state.messages;
+  const groups = messageGroups();
+  const groupHtml = (g) => {
+    const open = msgMore.has(g.key);
+    const fold = Math.max(0, g.items.length - MSG_FIRST);
+    const shown = open ? g.items : g.items.slice(0, MSG_FIRST);
+    return `<section class="msg-group" data-group="${g.key}" aria-labelledby="msg-${g.key}"><h3 class="msg-head" id="msg-${g.key}">${g.title}</h3>
+      <div class="msg-list">${shown.map(messageHtml).join('')}${fold ? `<button type="button" class="msg-more" data-act="msg-more" data-group="${g.key}" aria-expanded="${open}">${open ? T`收起` : T`展开 ${fold} 条`}</button>` : ''}</div></section>`;
+  };
+  let body;
+  if (!m) body = `<p class="empty-note">${T`加载中…`}</p>`;
+  else if (m.error) body = `<p class="empty-note">${T`加载失败：${esc(m.error)}`}</p>`;
+  else if (!groups.length) body = `<p class="msg-empty">${msgEmpty}</p>`;
+  else body = groups.map(groupHtml).join('');
+  setHtml($('#msgBody'), `<div class="sheet-head"><h2 id="msgTitle">${T`消息`}</h2>
+      ${groups.length ? `<button type="button" class="ghost small-btn msg-all" data-act="msg-read">${T`全部已读`}</button>` : ''}
+      <button type="button" class="icon-btn" data-close autofocus aria-label="${T`关闭`}">×</button></div>${body}`);
+}
+
+// 「展开 N 条」「收起」。键盘的位置：展开以后放到新出来的第一条上，收起以后留在这个按钮上
+function foldMessages(key) {
+  const open = !msgMore.has(key);
+  if (open) msgMore.add(key); else msgMore.delete(key);
+  renderMessages();
+  const box = $(`#msgBody .msg-group[data-group="${key}"]`);
+  const row = open ? box?.querySelectorAll('.msg')[MSG_FIRST] : box?.querySelector('.msg-more');
+  (row?.matches('button') ? row : row?.querySelector('button'))?.focus({ preventScroll: true });
+  if (!open) row?.scrollIntoView({ block: 'center' }); // 列表变短了，别跳到别的地方去
+}
+
+// 消息里有页面还不知道的组、榜单、人、邀请、申请（刚建的、刚发来的）：重新拿一次名单，
+// 不然只能写「某个组」，点过去「组」「好友」里也还没有
+async function knowMessages() {
+  const m = state.messages;
+  if (!m?.now) return;
+  if ([...m.comments, ...m.updates, ...m.invites].every((x) => boardOf(x.board_id) && (!x.list_id || state.lists.some((l) => l.id === x.list_id))
+    && [x.author_id, x.ranked_by].every((id) => !id || profileOf(id)))
+    && m.invites.every((x) => myInvites().some((i) => i.board_id === x.board_id))
+    && m.requests.every((x) => incoming().some((r) => r.from_user === x.from_user))) return;
+  const user = state.user?.id;
+  const basics = await fetchBasics();
+  if (user && user === state.user?.id) Object.assign(state, basics);
+}
+
+async function openMessages() {
+  closeMenus();
+  msgMore.clear();
+  pickMsgEmpty();
+  renderMessages(); // 先显示已经拿到的，再拿最新的
+  openSheet($('#msgDialog'));
+  $('#msgDialog').scrollTop = 0;
+  const user = state.user?.id;
+  const res = await sb.rpc('my_messages');
+  if (user !== state.user?.id) return;
+  setMessages(res, true);
+  await knowMessages().catch((e) => console.warn(e));
+  if (user !== state.user?.id) return;
+  if ($('#msgDialog').open) renderMessages();
+  renderChrome();
+}
+
+// 点开了一条留言、邀请、申请或者反馈
+async function readMessage(kind, id) {
+  const m = state.messages;
+  const x = { comment: m.comments, invite: m.invites, request: m.requests, feedback: m.feedback, notice: m.notices }[kind].find((r) => (r.id || r.board_id || r.from_user) === id);
+  if (!x) return;
+  state.msgSeen.add(seenKey(kind, x));
+  dropSeen();
+  renderChrome();
+  const { error } = await sb.rpc('read_message', { what: kind, which: id });
+  if (error) console.warn('没能记下这条消息看过了', error);
+}
+
+async function readAllMessages() {
+  const user = state.user?.id;
+  if (isNewVersion()) await readVersion();
+  const { error } = await sb.rpc('read_messages', { until: state.messages.now });
+  if (user !== state.user?.id) return;
+  if (error) { toast(errMsg(error), true); return; }
+  Object.assign(state.messages, { comments: [], updates: [], invites: [], requests: [], feedback: [], notices: [] });
+  renderMessages();
+  renderChrome();
+  $('#msgBody [data-close]').focus({ preventScroll: true }); // 「全部已读」按钮没了
+}
+
+// 页面开着的时候，隔一会儿看看有没有新消息
+async function checkMessages() {
+  if (document.visibilityState !== 'visible' || !state.loaded || !state.me || editing || $('#msgDialog').open) return;
+  const user = state.user?.id;
+  const res = await sb.rpc('my_messages');
+  if (user !== state.user?.id) return;
+  const kinds = res.data?.limits || [];
+  if (kinds.includes('ban')) { await leaveBanned(); return; }
+  if (res.data && String(kinds) !== String(state.limited[user] || []) && !$$('dialog[open]').length) { loadAll(); return; } // 刚被限制，或者刚解除
+  setMessages(res);
+  await knowMessages().catch((e) => console.warn(e));
+  renderChrome();
+}
+
+// 点一条消息：留言跳到那一条，新排的打开那份榜单，邀请去「组」，申请去「好友」，反馈去管理页面，
+// 「已更新到 …」和开发者发来的消息弹出来看，关掉以后才不再显示
+async function goMessage(btn) {
+  const { kind, id, board, list } = btn.dataset;
+  if (kind === 'version') { openNews(); return; }
+  if (kind === 'notice') { openNotice(id); return; }
+  if (kind === 'feedback') { // 管理页面列出来以后才算看过
+    const page = `admin.html#${state.messages.feedback.find((f) => f.id === id)?.about ? 'reports' : 'feedback'}`;
+    if (!window.open(page, '_blank')) location.href = page;
+    return;
+  }
+  if (kind !== 'update') readMessage(kind, id);
+  if (kind === 'invite') { openSettings('groups'); return; }
+  if (kind === 'request') { openFriends(); return; }
+  if (!canSee(board)) { toast(T`没有找到这个组（也可能是没有权限看）`, true); return; }
+  closeSheet($('#msgDialog'));
+  const same = board === state.boardId;
+  if (kind === 'comment') {
+    commentFocus = id;
+    if (!same) { goToBoard(board); return; }
+    await refreshComments();
+    focusComment();
+    return;
+  }
+  if (same) {
+    if (list === listId) visitList(list); else chooseList(list);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    refreshRestaurants().catch((e) => console.warn(e)); // 页面打开以后才排的也显示出来
+    return;
+  }
+  wantListName = state.lists.find((l) => l.id === list)?.name || wantListName;
+  goToBoard(board);
+}
+
 /* ---------- 删除 / 放回待评 ---------- */
 async function deleteRestaurant(btn) {
   const r = byId(detailId);
@@ -4027,17 +4584,27 @@ function bindEvents() {
   document.addEventListener('click', (e) => {
     if (!$('#listMenu').hidden && !e.target.closest('.brand')) closeListMenu();
     if (!$('#friendsMenu').hidden && !e.target.closest('.friends')) closeFriendsMenu();
+    if (!$('#pressMenu').hidden) closePressMenu();
   });
+  $('#comments').addEventListener('pointerdown', onPressDown);
+  $('#comments').addEventListener('contextmenu', (e) => { if (press?.touch) e.preventDefault(); }); // 手机长按：不要出系统的菜单
+  window.addEventListener('scroll', closePressMenu, { passive: true });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenus(); });
 
-  // 组下拉框；点好友、留言的头像或名字：去看这个人的主页
+  // 组下拉框；点好友：去看这个人的主页
+  document.addEventListener('click', stopWrites, true);
+  document.addEventListener('submit', stopWrites, true);
+  document.head.append(Object.assign(document.createElement('style'), { textContent: `.read-only :is(${WRITES}) { opacity: .4; }` }));
+
   $('#friendsBtn').addEventListener('click', toggleFriendsMenu);
   document.addEventListener('click', (e) => {
     const g = e.target.closest('[data-go-board]');
     if (g) { closeFriendsMenu(); goToBoard(g.dataset.goBoard); return; }
     const b = e.target.closest('[data-go-user]');
     if (b && !b.disabled) goHomeOf(b.dataset.goUser);
-    const s = e.target.closest('[data-profile]'); // 组名旁边的头像：看这个人的统计
+    const x = e.target.closest('[data-limited]');
+    if (x) explainLimit(x.dataset.limited);
+    const s = e.target.closest('[data-profile]'); // 组名旁边、留言旁边的头像：看这个人的统计
     if (s) openProfile(s.dataset.profile);
   });
   $('#profileDialog').addEventListener('close', () => { profileId = null; });
@@ -4091,6 +4658,10 @@ function bindEvents() {
     else if (act === 'add') state.visit ? openGroupDialog() : openEditor();
     else if (act === 'group-new') openGroupDialog();
     else if (act === 'settings') openSettings();
+    else if (act === 'messages') openMessages();
+    else if (act === 'msg-go') goMessage(b);
+    else if (act === 'msg-more') foldMessages(b.dataset.group);
+    else if (act === 'msg-read') readAllMessages();
     else if (act === 'lang') setLang(b.dataset.lang);
     else if (act === 'login') openAuth('login');
     else if (act === 'edit') { const r = byId(detailId); closeSheet($('#detailDialog')); openEditor(r); }
@@ -4101,6 +4672,7 @@ function bindEvents() {
     else if (act === 'password') openPassword();
     else if (act === 'avatar') $('#avatarInput').click();
     else if (act === 'avatar-view') openAvatar(b.dataset.id);
+    else if (act === 'report') openReport(b.dataset.id, { comment: b.dataset.comment, item: b.dataset.item });
     else if (act === 'rename') startRename();
     else if (act === 'rename-cancel') cancelRename();
     else if (act === 'list-add') openListDialog();
@@ -4134,6 +4706,7 @@ function bindEvents() {
     else if (act === 'shrink-start') runShrink();
     else if (act === 'shrink-stop') { if (shrinkJob) shrinkJob.stop = true; b.disabled = true; b.textContent = T`这张压完就停`; }
     else if (act === 'set-backup') { setSettingsView('backup'); if (!backupJob) scanBackup(); }
+    else if (act === 'set-feedback') setSettingsView('feedback');
     else if (act === 'backup-json') exportBackup();
     else if (act === 'backup-zip') runBackupZip();
     else if (act === 'backup-stop') { if (backupJob) backupJob.stop = true; b.disabled = true; b.textContent = T`正在停下…`; }
@@ -4247,6 +4820,13 @@ function bindEvents() {
   $('#listForm').addEventListener('submit', submitListDialog);
   $('#groupForm').addEventListener('submit', submitGroupDialog);
 
+  // 举报
+  $('#reportDialog').addEventListener('submit', sendReport);
+  $('#reportDialog').addEventListener('input', (e) => {
+    report.text = e.target.value;
+    $('#reportForm .count').textContent = `${report.text.length}/${MAX_FEEDBACK}`;
+  });
+
   // 设置：加好友、建组、改名，榜单改名、添加，评论多选、改
   $('#settingsDialog').addEventListener('submit', (e) => {
     if (e.target.id === 'listRenameForm') saveListRename(e);
@@ -4256,6 +4836,7 @@ function bindEvents() {
     else if (e.target.id === 'groupNameForm') saveGroupName(e);
     else if (e.target.id === 'listAddForm') addListInline(e);
     else if (e.target.id === 'cmEditForm') saveMyComment(e);
+    else if (e.target.id === 'feedbackForm') sendFeedback(e);
   });
   // 点别处、滚动好友列表：关掉三个点的菜单
   document.addEventListener('click', (e) => { if (!e.target.closest('#friendMenu, [data-act="fr-more"]')) closeFriendMenu(); });
@@ -4264,6 +4845,10 @@ function bindEvents() {
     if (e.target.closest('#listRenameForm') && listEditing) listEditing.text = e.target.value;
     if (e.target.id === 'inviteSearch') filterInvite();
     if (e.target.closest('#friendAddForm')) showAddErr('');
+    if (e.target.closest('#feedbackForm')) {
+      feedbackDraft = e.target.value;
+      $('#feedbackForm .count').textContent = `${feedbackDraft.length}/${MAX_FEEDBACK}`;
+    }
     if (e.target.closest('#cmEditForm') && settingsData) {
       settingsData.editText = e.target.value;
       $('#cmEditForm .count').textContent = `${e.target.value.length}/${MAX_COMMENT}`;
@@ -4280,6 +4865,7 @@ function bindEvents() {
       renderSettings();
     }
   });
+  $('#newsDialog').addEventListener('close', closeNews);
   $('#settingsDialog').addEventListener('close', () => {
     settingsView = 'main';
     settingsData = null;
@@ -4307,6 +4893,7 @@ function bindEvents() {
     if ($$('dialog[open]').length) return;
     if (Date.now() - state.loadedAt > 30000) loadAll();
   });
+  setInterval(checkMessages, 60000);
 }
 
 init();

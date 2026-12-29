@@ -16,8 +16,10 @@
   <link rel="icon" type="image/png" href="icons/favicon-32.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <!-- 改了 style.css / app.js / lang-en.js 以后，把下面 4 处 ?v= 后面的版本号一起改掉，浏览器就不会用旧缓存。
-       平时的更新只加小数位：1.0 → 1.1 → … → 1.9 → 1.10；有大更新才升到 2.0 -->
-  <link rel="stylesheet" href="style.css?v=2.3">
+       平时的更新只加小数位：1.0 → 1.1 → … → 1.9 → 1.10；有大更新才升到 2.0。
+       app.js 后面的这个版本号也是消息里「已更新到 …」显示的，改了它，每个人都会收到一条；
+       点开以后显示的更新细节写在 app.js 的 WHATS_NEW 里，记得一起改 -->
+  <link rel="stylesheet" href="style.css?v=3.0">
 </head>
 <body>
   <!-- 还没配置数据库 -->
@@ -27,7 +29,7 @@
   </section>
 
   <div id="appView" hidden>
-    <!-- 顶部：标题 + 榜单下拉（Ottawa、Toronto、自己加的……）；右边登录 / 自己的头像（电脑上还有设置） -->
+    <!-- 顶部：标题 + 榜单下拉（Ottawa、Toronto、自己加的……）；右边是消息、登录 / 自己的头像（电脑上还有设置） -->
     <header class="bar">
       <div class="brand">
         <button type="button" id="listBtn" class="title-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="listMenu">
@@ -38,6 +40,10 @@
         <div id="listMenu" class="menu list-menu" role="menu" hidden></div>
       </div>
       <div class="bar-right">
+        <button type="button" class="icon-btn bar-msg" id="msgBtn" data-act="messages" aria-label="消息" title="消息" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15zM10 21h4M12 5V3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="badge" id="msgCount" aria-hidden="true" hidden></span>
+        </button>
         <button type="button" class="icon-btn bar-gear" data-act="settings" aria-label="设置" title="设置">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.5h3.4l.5 2.3a6.8 6.8 0 0 1 1.7 1l2.2-.8 1.7 2.9-1.7 1.6a6.9 6.9 0 0 1 0 2l1.7 1.6-1.7 2.9-2.2-.8a6.8 6.8 0 0 1-1.7 1l-.5 2.3h-3.4l-.5-2.3a6.8 6.8 0 0 1-1.7-1l-2.2.8-1.7-2.9 1.7-1.6a6.9 6.9 0 0 1 0-2L4.3 8.9 6 6l2.2.8a6.8 6.8 0 0 1 1.7-1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
         </button>
@@ -67,7 +73,7 @@
       <!-- 正在看哪个组：组员的头像、组名；右边可以回到自己的主页，自己的组还可以点「管理」 -->
       <div class="owner-bar view-only" id="ownerBar" hidden>
         <span class="owner-avas" id="ownerAvatars"></span>
-        <div class="owner-text"><h2 class="owner-title"><span id="ownerName"></span><span class="owner-lock" id="ownerLock" title="封闭的组：只有组员看得到" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span></h2><p class="owner-people muted" id="ownerPeople"></p></div>
+        <div class="owner-text"><h2 class="owner-title"><span id="ownerName"></span><button type="button" class="owner-limited" id="ownerLimited" hidden></button><span class="owner-lock" id="ownerLock" title="封闭的组：只有组员看得到" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span></h2><p class="owner-people muted" id="ownerPeople"></p></div>
         <button type="button" class="link" data-act="home" id="backMine">我的主页</button>
         <button type="button" class="link" data-act="group" id="groupBtn">管理</button>
       </div>
@@ -95,6 +101,7 @@
       <section class="comments view-only" id="comments" aria-label="留言" hidden></section>
 
       <p class="disclaimer view-only">纯主观榜单，请理性看待</p>
+      <p id="version" class="version view-only"></p>
     </main>
 
     <!-- 底部固定横栏：主页 / 添加（在主页上是创建组）/ 设置 -->
@@ -248,9 +255,27 @@
     <div id="settingsBody"></div>
   </dialog>
 
+  <!-- 消息（右上角的铃铛）：留言和回复、好友新排的、进组邀请和好友申请 -->
+  <dialog id="msgDialog" class="sheet" aria-labelledby="msgTitle">
+    <div id="msgBody"></div>
+  </dialog>
+
+  <!-- 点了消息里的「已更新到 …」：这次更新了什么；开发者发来的消息也在这里看 -->
+  <dialog id="newsDialog" class="sheet" aria-labelledby="newsTitle">
+    <div id="newsBody"></div>
+  </dialog>
+
   <!-- 组员的统计（点组名旁边的头像） -->
   <dialog id="profileDialog" class="sheet" aria-labelledby="profileName">
     <div id="profileBody"></div>
+  </dialog>
+
+  <!-- 长按别人的留言跳出的「举报」 -->
+  <div id="pressMenu" class="menu press-menu" role="menu" hidden></div>
+
+  <!-- 举报一个人（在 TA 的卡片上点「举报」）、一条留言（长按）或者一个标签（细节最下面） -->
+  <dialog id="reportDialog" class="sheet" aria-labelledby="reportTitle">
+    <div id="reportBody"></div>
   </dialog>
 
   <!-- 改密码（设置里点开） -->
@@ -285,7 +310,7 @@
   <!-- 提示条：popover 让它显示在打开着的弹窗上面 -->
   <div id="toast" class="toast" role="status" popover="manual" hidden></div>
 
-  <script src="config.js?v=2.3"></script>
+  <script src="config.js?v=3.0"></script>
   <!-- 趁 supabase.js 还在下载，先和数据库建立连接，第一次打开快一点 -->
   <script>
     if (window.FOODRANK_CONFIG?.supabaseUrl) {
@@ -295,7 +320,7 @@
     }
   </script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
-  <script src="lang-en.js?v=2.3"></script>
-  <script src="app.js?v=2.3"></script>
+  <script src="lang-en.js?v=3.0"></script>
+  <script src="app.js?v=3.0"></script>
 </body>
 </html>

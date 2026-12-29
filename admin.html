@@ -1,0 +1,786 @@
+<!doctype html>
+<!-- 管理页面：独立的一页，和锐评的网页互不影响，只用同一个 config.js 和数据库。
+     地址是「网站地址/admin.html」，分五页：邀请码、反馈、举报、用量、用户（网址后面的 #invites、#feedback、#reports、#usage、#users）。
+     只有网站主人的账号能用（数据库的 site_owners 表）；别人打开也什么都看不到、做不了，由数据库检查，不靠这个网页。 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121212">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex">
+  <title>锐评 · 管理</title>
+  <link rel="icon" type="image/png" href="icons/favicon-32.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <style>
+    :root {
+      --bg: #121212; --card: #1a1a1a; --chip: #2a2a2a; --chip-hover: #363636; --line: #262626; --line-strong: #3a3a3a;
+      --text: #ececec; --muted: #8f8f8f; --danger: #ff6b6b; --radius: 8px;
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text);
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+    }
+    main { max-width: 640px; margin: 0 auto; padding: calc(28px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom)); }
+    header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 20px; }
+    h1 { margin: 0; font-size: 24px; font-weight: 900; letter-spacing: .02em; }
+    h2 { margin: 28px 4px 8px; font-size: 13px; font-weight: 400; color: var(--muted); }
+    p { margin: 0; }
+    section.card, .login { padding: 18px; border-radius: 12px; background: var(--card); }
+    button, input { font: inherit; color: inherit; }
+    button { padding: 8px 14px; border: 0; border-radius: var(--radius); background: var(--chip); cursor: pointer; touch-action: manipulation; }
+    button:active { filter: brightness(1.15); }
+    button:disabled { opacity: .5; cursor: default; }
+    :is(button, input):focus-visible, .seg input:focus-visible + span { outline: 2px solid #8a8a8a; outline-offset: 2px; }
+    .main-btn { display: block; width: 100%; height: 46px; background: var(--text); color: var(--bg); font-size: 16px; font-weight: 600; }
+    .link { padding: 0; background: none; color: var(--muted); font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+    .field { display: block; margin-bottom: 16px; }
+    .title { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
+    .field input { width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); font-size: 16px; outline-offset: 0; }
+    fieldset { min-width: 0; margin: 0 0 16px; padding: 0; border: 0; }
+    legend { padding: 0; }
+    .seg { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+    .seg label { position: relative; flex: 1; cursor: pointer; }
+    .seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+    .seg span { display: block; padding: 8px 0; border-radius: 6px; text-align: center; color: var(--muted); }
+    .seg input:checked + span { background: var(--chip-hover); color: var(--text); font-weight: 600; }
+    .msg { margin-top: 12px; font-size: 14px; color: var(--muted); }
+    .msg:empty { display: none; }
+    .msg.err { color: var(--danger); }
+    .notice { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); font-size: 14px; color: var(--muted); }
+    .notice b { color: var(--text); }
+    /* 刚生成的那一个：做成一张票的样子 */
+    .ticket { margin-top: 16px; border: 1px dashed #5a5a5a; border-radius: 12px; padding: 18px 14px 14px; text-align: center; }
+    .code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-variant-ligatures: none; user-select: all; -webkit-user-select: all; }
+    .ticket .code { display: block; font-size: clamp(26px, 9vw, 34px); font-weight: 700; line-height: 1.2; letter-spacing: .04em; }
+    .ticket p { margin: 6px 0 14px; font-size: 14px; color: var(--muted); }
+    .two { display: flex; gap: 8px; }
+    .two button { flex: 1; }
+    ul { margin: 0; padding: 0; list-style: none; border-radius: 12px; background: var(--card); overflow: hidden; }
+    li { display: flex; align-items: center; gap: 8px; padding: 12px 14px; }
+    li + li { border-top: 1px solid var(--line); }
+    li > div { flex: 1; min-width: 0; }
+    li .code { font-size: 16px; }
+    li small { display: block; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+    li button { flex: none; padding: 6px 12px; font-size: 14px; }
+    li button.cancel { background: none; color: var(--danger); padding-inline: 6px; }
+    li.off .code { color: var(--muted); text-decoration: line-through; }
+    .empty { padding: 14px; border-radius: 12px; background: var(--card); color: var(--muted); text-align: center; }
+    .login { max-width: 460px; }
+    /* 五页的切换 */
+    nav { display: flex; gap: 4px; margin-bottom: 20px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+    nav a { position: relative; flex: 1; padding: 8px 0; border-radius: 7px; text-align: center; color: var(--muted); text-decoration: none; }
+    nav a:focus-visible { outline: 2px solid #8a8a8a; outline-offset: 1px; }
+    nav a[aria-current] { background: var(--chip-hover); color: var(--text); font-weight: 600; }
+    nav b { display: inline-block; min-width: 18px; margin-left: 4px; padding: 0 5px; border-radius: 9px; background: var(--danger); color: #1a0000; font-size: 12px; line-height: 18px; }
+    .hint { margin: 12px 4px 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
+    /* 反馈 */
+    .fb { display: block; }
+    .fb p { margin: 4px 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .fb .link, .quiet { padding: 0; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+    .fb .link, .reports summary, .red { color: var(--danger); }
+    .fb small.red { display: inline-block; margin-left: 8px; color: var(--danger); }
+    .fb .row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+    .fb .row :is(.quiet, .end) { margin-left: auto; }
+    .pill { padding: 6px 16px !important; border-radius: 999px; }
+    .pill.ban { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
+    .done { margin-top: 20px; }
+    .done > summary { padding: 0 4px 10px; font-size: 14px; color: var(--muted); cursor: pointer; }
+    .done .fb { color: var(--muted); }
+    #fbList .done[data-kind=todo] .fb { color: var(--text); }
+    /* 反馈右边的勾和叉 */
+    .sortable { position: relative; padding-right: 112px; }
+    .marks { position: absolute; top: 12px; right: 14px; display: flex; gap: 8px; }
+    .marks button { display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border-radius: 50%; color: var(--muted); }
+    .marks svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .marks .yes { background: rgba(48, 209, 88, .16); color: #30d158; }
+    .marks .yes[aria-pressed=true] { background: #30d158; color: #06240f; }
+    .marks .nope[aria-pressed=true] { background: var(--text); color: var(--bg); }
+    blockquote { margin: 6px 0; padding-left: 10px; border-left: 2px solid var(--line-strong); white-space: pre-wrap; overflow-wrap: anywhere; }
+    blockquote small { display: block; }
+    .reports { margin: 10px 0 0 50px; font-size: 14px; }
+    .reports summary { cursor: pointer; }
+    .reports p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .reports div { margin-top: 10px; }
+    /* 用量 */
+    .sorthead { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 24px 0 10px 4px; }
+    .sorthead h2 { margin: 0; }
+    .sorthead .seg { background: var(--card); font-size: 14px; }
+    .sorthead .seg label { flex: none; }
+    .sorthead .seg span { padding: 6px 14px; white-space: nowrap; }
+    .total { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .total b { font-size: 20px; }
+    .bar { display: block; height: 6px; margin-top: 10px; border-radius: 3px; background: var(--chip); overflow: hidden; }
+    .bar i { display: block; height: 100%; border-radius: 3px; background: var(--text); }
+    .bar.full i { background: var(--danger); }
+    .scroll { overflow-x: auto; border-radius: 12px; background: var(--card); }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 10px 6px; border-top: 1px solid var(--line); text-align: right; white-space: nowrap; }
+    thead th { border-top: 0; font-size: 12px; font-weight: 400; color: var(--muted); }
+    th:first-child { width: 100%; max-width: 0; padding-left: 14px; text-align: left; font-weight: 400; overflow: hidden; text-overflow: ellipsis; }
+    td:last-child, th:last-child { padding-right: 14px; }
+    th small, td small { display: block; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+    /* 用户 */
+    #userTotal { margin: 0 4px 12px; font-size: 15px; }
+    #userTotal b { color: var(--text); font-size: 20px; }
+    #userKind { margin-bottom: 12px; background: var(--card); }
+    .search { width: 100%; height: 44px; margin-bottom: 12px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); font-size: 16px; }
+    .user { display: block; }
+    .who { display: flex; align-items: center; gap: 12px; }
+    .who > div { flex: 1; min-width: 0; }
+    .who span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ava { flex: none; display: grid !important; place-items: center; width: 38px; height: 38px; border-radius: 50%; background: var(--chip-hover); font-weight: 600; }
+    .ava img { width: 100%; height: 100%; object-fit: cover; }
+    .tag { flex: none; padding: 2px 8px; border: 1px solid var(--line-strong); border-radius: 6px; font-size: 12px; color: var(--muted); }
+    .who .cancel { padding-inline: 6px 0; }
+    .who .cancel:disabled { color: var(--muted); opacity: .5; cursor: default; }
+    .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 0 50px; }
+    .acts .quiet { margin-left: auto; }
+    .banned { margin: 8px 0 0 50px; font-size: 13px; color: var(--danger); }
+    /* 圆点标签：平时是灰色小标签加一个灰点，打开以后变红 */
+    .switch { display: inline-flex; align-items: center; gap: 7px; padding: 6px 14px 6px 12px; border-radius: 999px; background: var(--chip); font-size: 14px; cursor: pointer; transition: background-color .2s, color .2s; }
+    .switch input { -webkit-appearance: none; appearance: none; flex: none; width: 7px; height: 7px; margin: 0; border-radius: 50%; background: var(--muted); outline: none !important; cursor: pointer; }
+    .switch:has(input:checked) { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+    .switch input:checked { background: var(--danger); }
+    .switch:has(:focus-visible) { outline: 2px solid #8a8a8a; outline-offset: 2px; }
+    .switch:has(:disabled) { opacity: .5; }
+    @media (max-width: 480px) {
+      .acts { margin-left: 0; }
+      .banned, .reports { margin-left: 0; }
+    }
+    .confirm { margin: 12px 0 2px; padding: 14px; border: 1px solid var(--danger); border-radius: var(--radius); font-size: 14px; }
+    .confirm ul { margin: 6px 0 12px; padding-left: 20px; background: none; border-radius: 0; list-style: disc; }
+    .confirm li { display: list-item; padding: 2px 0; border: 0; }
+    .confirm input { width: 100%; height: 42px; margin: 6px 0 12px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); font-size: 16px; }
+    .confirm li button, li .two button { padding: 9px 12px; font-size: 14px; }
+    .danger-btn { background: var(--danger); color: #1a0000; font-weight: 600; }
+    /* 给一个人发消息 */
+    .write { margin: 12px 0 2px; padding: 14px; border: 1px solid var(--line-strong); border-radius: var(--radius); font-size: 14px; }
+    .write textarea { display: block; width: 100%; min-height: 92px; margin: 8px 0 4px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg); color: inherit; font: inherit; font-size: 16px; resize: vertical; }
+    .write textarea:focus-visible { outline: 2px solid #8a8a8a; outline-offset: 0; }
+    .write small { display: block; font-size: 13px; color: var(--muted); }
+    .write .two { margin-top: 12px; }
+    .send-btn { background: var(--text); color: var(--bg); font-weight: 600; }
+    .reports.sent summary { color: var(--muted); }
+    .sent .quiet { margin-left: 10px; font-size: 13px; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>管理</h1>
+    <button type="button" class="link" id="logout" hidden>退出</button>
+  </header>
+  <p id="status" class="msg" role="status">加载中…</p>
+
+  <section class="card login" id="loginView" hidden>
+    <form id="loginForm" novalidate>
+      <label class="field"><span class="title">用户名</span>
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" enterkeyhint="next"></label>
+      <label class="field"><span class="title">密码</span>
+        <input name="password" type="password" autocomplete="current-password" enterkeyhint="go"></label>
+      <button class="main-btn">登录</button>
+      <p class="msg err" id="loginMsg" role="alert"></p>
+    </form>
+  </section>
+
+  <div id="ownerView" hidden>
+    <nav aria-label="管理">
+      <a href="#invites">邀请码</a><a href="#feedback">反馈<b id="fbCount" hidden></b></a><a href="#reports">举报<b id="rpCount" hidden></b></a><a href="#usage">用量</a><a href="#users">用户</a>
+    </nav>
+    <p class="msg" id="pageMsg" role="status"></p>
+
+    <div data-page="invites" hidden>
+    <p class="notice" id="closed" hidden></p>
+    <section class="card">
+      <form id="makeForm">
+        <fieldset><legend class="title">几个人用</legend>
+          <div class="seg">
+            <label><input type="radio" name="people" value="1" checked><span>1</span></label>
+            <label><input type="radio" name="people" value="3"><span>3</span></label>
+            <label><input type="radio" name="people" value="5"><span>5</span></label>
+            <label><input type="radio" name="people" value="10"><span>10</span></label>
+          </div></fieldset>
+        <fieldset><legend class="title">多久有效</legend>
+          <div class="seg">
+            <label><input type="radio" name="days" value="1"><span>1 天</span></label>
+            <label><input type="radio" name="days" value="7"><span>7 天</span></label>
+            <label><input type="radio" name="days" value="30" checked><span>30 天</span></label>
+            <label><input type="radio" name="days" value="90"><span>90 天</span></label>
+          </div></fieldset>
+        <button class="main-btn">生成邀请码</button>
+      </form>
+      <div class="ticket" id="fresh" hidden>
+        <span class="code" id="freshCode"></span>
+        <p id="freshInfo"></p>
+        <div class="two">
+          <button type="button" id="copyCode">复制邀请码</button>
+          <button type="button" id="copyAll">连网址一起复制</button>
+        </div>
+      </div>
+      <p class="msg" id="makeMsg" role="status"></p>
+    </section>
+    <h2>还在使用中</h2>
+    <div id="live"></div>
+    <h2 id="oldTitle">用完或过期的</h2>
+    <div id="old"></div>
+    </div>
+
+    <div data-page="feedback" hidden><div id="fbList"></div></div>
+
+    <div data-page="reports" hidden><div id="rpList"></div>
+      <p class="hint">限制、封禁或者删除一个人以后，这里举报 TA 的人（还没处理的那几条）会自动收到一条消息，说已经处理了。「已受理」不会通知。</p>
+    </div>
+
+    <div data-page="usage" hidden>
+      <section class="card" id="total"></section>
+      <div class="sorthead">
+        <h2>每个人</h2>
+        <div class="seg" id="usageSort" role="radiogroup" aria-label="排列顺序">
+          <label><input type="radio" name="sort" value="bytes" checked><span>按用量</span></label>
+          <label><input type="radio" name="sort" value="name"><span>按用户名</span></label>
+        </div>
+      </div>
+      <input class="search" id="usageSearch" type="search" placeholder="搜索昵称或用户名" aria-label="搜索昵称或用户名" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <div class="scroll" id="usage" tabindex="0" role="region" aria-label="每个人的用量"></div>
+      <p class="hint">占用：TA 传的图，和限额的算法一样，不算头像，也不算退出以后留在别人组里的。标签是 TA 添加的，排序是 TA 排过、现在还在榜上的。</p>
+    </div>
+
+    <div data-page="users" hidden>
+      <h2 id="userTotal"></h2>
+      <div class="seg" id="userKind" role="radiogroup" aria-label="看哪些用户、怎么排">
+        <label><input type="radio" name="kind" value="all" checked><span>所有用户</span></label>
+        <label><input type="radio" name="kind" value="reported"><span>举报次数</span></label>
+        <label><input type="radio" name="kind" value="limited"><span>受限</span></label>
+        <label><input type="radio" name="kind" value="banned"><span>封禁</span></label>
+      </div>
+      <input class="search" id="userSearch" type="search" placeholder="搜索昵称或用户名" aria-label="搜索昵称或用户名" autocomplete="off" autocapitalize="none" spellcheck="false">
+      <div id="users"></div>
+      <p class="hint">受限：完全只能看，不能添加、修改、删除、排序、投票、留言，不能加删好友，不能建组、进组、退组；昵称和头像变回默认的，解除以后换回原来的。只能改密码、导出备份、写反馈。</p>
+      <p class="hint">封禁：登录不了，已经登录的也会退出，直到你解除。TA 留下的东西还在。</p>
+      <p class="hint">两种可以同时打开，TA 的主页和卡片上会写是哪一种，对 TA 的举报也会归到「已处理」。要删除一个人，得先两个都打开，「删除」才会亮。</p>
+    </div>
+  </div>
+</main>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
+<script>
+  const $ = (s) => document.querySelector(s);
+  const cfg = window.FOODRANK_CONFIG || {};
+  const siteUrl = new URL('./', location.href).href; // 锐评的网址：和这一页在同一个文件夹
+  let sb = null;
+  let fresh = null; // 刚生成的 { code, info }
+
+  function errMsg(e) {
+    const m = e?.message || String(e);
+    if (/Invalid login credentials/i.test(m)) return '用户名或密码不对';
+    if (/does not exist|schema cache/i.test(m)) return '数据库还没升级：请先在 Supabase 运行 supabase/upgrade-messages.sql';
+    if (/rate limit/i.test(m)) return '操作太频繁了，请过一会儿再试';
+    if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return '网络连接失败，请检查网络';
+    return m;
+  }
+  async function must(query) {
+    const { data, error } = await query;
+    if (error) throw error;
+    return data;
+  }
+  function say(el, text, isError = false) {
+    el.textContent = text;
+    el.classList.toggle('err', isError);
+  }
+  // 建一个元素：文字都用 textContent 放进去
+  function el(tag, props = {}, ...children) {
+    const x = Object.assign(document.createElement(tag), props);
+    x.append(...children);
+    return x;
+  }
+  // 按钮点一次只做一次
+  async function busy(btn, msg, fn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    say(msg, '');
+    try { await fn(); } catch (e) { console.error(e); say(msg, errMsg(e), true); } finally { btn.disabled = false; }
+  }
+
+  // 最长 90 天，不用写年份
+  const dayOf = (x) => { const d = new Date(x); return `${d.getMonth() + 1} 月 ${d.getDate()} 日`; };
+
+  async function copy(text, msg) {
+    let ok = true;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch { // 有些 App 里的浏览器不让网页直接复制
+      const box = el('textarea', { value: text, readOnly: true });
+      box.style.cssText = 'position:fixed;opacity:0';
+      document.body.append(box);
+      box.select();
+      try { ok = document.execCommand('copy'); } catch { ok = false; }
+      box.remove();
+    }
+    say(msg, ok ? '复制好了，发给朋友吧' : '没能自动复制，请长按邀请码复制', !ok);
+  }
+
+  function show(view, status = '') {
+    $('#loginView').hidden = view !== 'login';
+    $('#ownerView').hidden = view !== 'owner';
+    $('#logout').hidden = !['owner', 'refused'].includes(view);
+    $('#logout').textContent = view === 'refused' ? '换个账号' : '退出';
+    say($('#status'), status, view === 'refused');
+  }
+
+  // 登录了：是网站主人就显示，不是就说清楚
+  async function open() {
+    const { data } = await sb.auth.getSession();
+    if (!data.session) { show('login'); return; }
+    try {
+      await refresh();
+      show('owner');
+      go(true);
+      checkSignup();
+      newFeedback();
+    } catch (e) {
+      console.error(e);
+      show('refused', errMsg(e));
+    }
+  }
+
+  /* ---------- 五页 ---------- */
+  const pages = { invites: refresh, feedback: loadFeedback, reports: loadFeedback, usage: loadUsers, users: loadUsers };
+  const pageNow = () => (location.hash.slice(1) in pages ? location.hash.slice(1) : 'invites');
+  function go(first) {
+    if ($('#ownerView').hidden) return;
+    const page = pageNow();
+    document.querySelectorAll('[data-page]').forEach((x) => { x.hidden = x.dataset.page !== page; });
+    document.querySelectorAll('nav a').forEach((a) => (a.hash === `#${page}` ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current')));
+    asking = null;
+    say($('#pageMsg'), '');
+    if (first === true && page === 'invites') return; // 刚刚已经拿过了
+    pages[page]().catch((e) => { console.error(e); say($('#pageMsg'), errMsg(e), true); });
+  }
+
+  /* ---------- 邀请码 ---------- */
+  async function refresh() {
+    const all = await must(sb.rpc('list_invites'));
+    const usable = (i) => i.uses < i.max_uses && new Date(i.expires_at) > new Date();
+    const live = all.filter(usable);
+    const old = all.filter((i) => !usable(i));
+    const who = (i) => (i.used_by.length ? `${i.used_by.join('、')} 用了` : '');
+    $('#live').replaceChildren(live.length ? el('ul', {}, ...live.map((i) => el('li', {},
+      el('div', {}, el('span', { className: 'code', textContent: i.code }),
+        el('small', { textContent: [`还能用 ${i.max_uses - i.uses} 次`, `${dayOf(i.expires_at)}到期`, who(i)].filter(Boolean).join(' · ') })),
+      el('button', { type: 'button', textContent: '复制', ariaLabel: `复制 ${i.code}`, onclick: () => copy(i.code, $('#makeMsg')) }),
+      el('button', { type: 'button', className: 'cancel', textContent: '作废', ariaLabel: `作废 ${i.code}`, onclick: (e) => cancel(e.currentTarget, i) }),
+    ))) : el('p', { className: 'empty', textContent: '没有。在上面生成一个' }));
+    $('#oldTitle').hidden = !old.length;
+    $('#old').replaceChildren(...(old.length ? [el('ul', {}, ...old.map((i) => el('li', { className: 'off' },
+      el('div', {}, el('span', { className: 'code', textContent: i.code }),
+        el('small', { textContent: who(i) || '没人用，过期了' })))))] : []));
+    // 刚生成的那个已经用掉或者作废了，就收起来
+    if (fresh && !live.some((i) => i.code === fresh.code)) fresh = null;
+    $('#fresh').hidden = !fresh;
+    if (fresh) { $('#freshCode').textContent = fresh.code; $('#freshInfo').textContent = fresh.info; }
+  }
+
+  function cancel(btn, i) {
+    if (!confirm(`作废 ${i.code}？\n\n还没用它注册的人就用不了了；已经注册的账号不受影响。`)) return;
+    busy(btn, $('#makeMsg'), async () => {
+      await must(sb.rpc('cancel_invite', { invite_id: i.id }));
+      await refresh();
+      say($('#makeMsg'), `${i.code} 作废了`);
+    });
+  }
+
+  // 注册还没全部打开的话提醒一下：这时候邀请码能生成，但是朋友还注册不了
+  async function checkSignup() {
+    const todo = [];
+    if (cfg.allowSignup !== true) todo.push('把 config.js 里的 allowSignup 改成 true');
+    try {
+      const res = await fetch(`${cfg.supabaseUrl}/auth/v1/settings`, { headers: { apikey: cfg.supabaseAnonKey } });
+      if (res.ok && (await res.json()).disable_signup) todo.push('在 Supabase 的 Authentication → Sign In / Providers 打开「Allow new users to sign up」');
+    } catch { /* 问不到就不提醒 */ }
+    $('#closed').replaceChildren(el('b', { textContent: '现在朋友还注册不了。' }), `要先${todo.join('，再')}。`);
+    $('#closed').hidden = !todo.length;
+  }
+
+  /* ---------- 反馈和举报 ----------
+     在数据库里是同一张表：写了 about 的是举报 */
+  const nameOf = (u) => u.nickname || u.username;
+  const timeOf = (x) => { const d = new Date(x); return `${dayOf(x)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  let unseen = []; // 还没看过的反馈和举报（锐评里的铃铛也是按这个提醒的）
+  const pageOf = (f) => (f.about_username ? 'reports' : 'feedback');
+  const isOpen = { todo: true, no: false, done: false }; // 下面几栏展开了没有：TODO、不考虑、已处理
+
+  async function newFeedback() {
+    try { unseen = (await must(sb.rpc('my_messages'))).feedback; } catch (e) { console.warn(e); }
+    seeFeedback();
+  }
+  // 打开的这一页都列出来了，就算看过了，锐评里的铃铛不再提醒；另一页的还算没看过，写在页签上
+  function seeFeedback() {
+    const seen = unseen.filter((f) => pageOf(f) === pageNow());
+    unseen = unseen.filter((f) => !seen.includes(f));
+    for (const [box, page] of [['#fbCount', 'feedback'], ['#rpCount', 'reports']]) {
+      const n = unseen.filter((f) => pageOf(f) === page).length;
+      $(box).hidden = !n;
+      $(box).textContent = n;
+    }
+    seen.forEach(({ id }) => sb.rpc('read_message', { what: 'feedback', which: id }).then(({ error }) => { if (error) console.warn(error); }));
+  }
+
+  async function loadFeedback() {
+    const all = await must(sb.rpc('all_feedback'));
+    for (const [box, page, none] of [['#fbList', 'feedback', '没有要处理的反馈'], ['#rpList', 'reports', '没有要处理的举报']]) {
+      const list = all.filter((f) => pageOf(f) === page && !f.decision);
+      $(box).replaceChildren(list.length ? el('ul', {}, ...list.map(page === 'reports' ? reportRow : fbRow)) : el('p', { className: 'empty', textContent: none }));
+    }
+    // 处理过的收在下面，最近处理的在前。反馈分成 TODO 和不考虑两栏
+    const folded = (box, kind, title, list, row) => {
+      if (!list.length) return;
+      const d = el('details', { className: 'done', open: isOpen[kind], ontoggle: (e) => { isOpen[kind] = e.target.open; } },
+        el('summary', { textContent: `${title} ${list.length} 条` }), el('ul', {}, ...list.map(row)));
+      d.dataset.kind = kind;
+      $(box).append(d);
+    };
+    folded('#fbList', 'todo', 'TODO', all.filter((f) => f.decision === 'todo'), fbRow);
+    folded('#fbList', 'no', '不考虑', all.filter((f) => f.decision === 'no'), fbRow);
+    folded('#rpList', 'done', '已处理', all.filter((f) => f.decision && pageOf(f) === 'reports'), reportRow);
+    seeFeedback();
+  }
+
+  const metaOf = (f) => [`${nameOf(f)} @${f.username}`, timeOf(f.created_at), f.version].filter(Boolean).join(' · ');
+  // 举报的是一条留言或者一个标签：当时写了什么
+  const quoteOf = (f) => (f.quote ? [el('blockquote', {}, el('small', { textContent: `${f.quote_kind === 'item' ? '标签' : '留言'}原文，在「${f.quote_in}」里` }), f.quote)] : []);
+  // 一条反馈：右边的勾归到 TODO，叉归到不考虑；已经归好的，再点一次亮着的那个就放回上面
+  const MARKS = { todo: ['yes', 'TODO', 'M4 9.5l3.4 3.5L14 5.5'], no: ['nope', '不考虑', 'M5 5l8 8M13 5l-8 8'] };
+  function fbRow(f) {
+    const mark = (kind) => {
+      const [cls, title, path] = MARKS[kind];
+      const on = f.decision === kind;
+      const b = el('button', { type: 'button', className: cls, title: on ? '放回上面' : `归到「${title}」`, ariaLabel: `${title}：${f.username} 的反馈`, ariaPressed: String(on),
+        onclick: () => busy(b, $('#pageMsg'), async () => { await must(sb.rpc('sort_feedback', { which: f.id, what: on ? null : kind })); await loadFeedback(); }) });
+      b.innerHTML = `<svg viewBox="0 0 18 18" aria-hidden="true"><path d="${path}"/></svg>`;
+      return b;
+    };
+    return el('li', { className: 'fb sortable' },
+      el('small', { textContent: metaOf(f) }),
+      el('p', { textContent: f.body }),
+      el('button', { type: 'button', className: 'quiet', textContent: '删除', ariaLabel: `删除 ${f.username} 的反馈`, onclick: (e) => dropFeedback(e.currentTarget, f, '反馈') }),
+      el('div', { className: 'marks' }, mark('todo'), mark('no')));
+  }
+
+  // 过了多久：3 天 2 小时
+  const lasted = (x) => {
+    const m = Math.max(1, Math.floor((Date.now() - new Date(x)) / 60000));
+    const [d, h] = [Math.floor(m / 1440), Math.floor(m / 60) % 24];
+    return d ? `${d} 天${h ? ` ${h} 小时` : ''}` : h ? `${h} 小时${m % 60 ? ` ${m % 60} 分钟` : ''}` : `${m} 分钟`;
+  };
+  const DECISIONS = { limit: '受限', ban: '封禁', done: '已受理', delete: '删除账号' };
+  const decisionOf = (f) => `处理：${DECISIONS[f.decision]} · ${timeOf(f.handled_at)}${f.undone_at ? `，${timeOf(f.undone_at)} 解除` : ''}`;
+
+  // 一条举报：谁举报的、举报了谁、写了什么、原文；左下角直接让 TA 受限或者封禁。处理过的写着怎么处理的
+  function reportRow(f) {
+    const name = `${f.about_nickname || f.about_username} @${f.about_username}`;
+    const act = (what) => (e) => handle(e.currentTarget, f, what);
+    return el('li', { className: 'fb' },
+      el('small', { textContent: `举报人：${metaOf(f)}` }),
+      el('div', {}, '举报 ', f.about ? el('button', { type: 'button', className: 'link', textContent: name, title: '去「用户」里看', onclick: () => showUser(f.about_username) }) : name,
+        { comment: ' 的留言', item: ' 添加的标签' }[f.quote_kind] || '',
+        ...(!f.about ? ['（账号已经删了）'] : [f.about_limited_at && `已受限 ${lasted(f.about_limited_at)}`, f.about_banned_at && `已封禁 ${lasted(f.about_banned_at)}`].filter(Boolean).map((x) => el('small', { className: 'red', textContent: x })))),
+      el('p', { textContent: f.body }), ...quoteOf(f),
+      f.decision
+        ? el('div', { className: 'row' }, el('small', { textContent: decisionOf(f) }),
+          el('button', { type: 'button', className: 'quiet', textContent: '删除记录', onclick: (e) => dropFeedback(e.currentTarget, f, '记录') }))
+        : el('div', { className: 'row' }, ...(f.about_owner ? [el('small', { textContent: '举报的是你自己' })] : [
+          el('button', { type: 'button', className: 'pill', textContent: '限制', title: '受限：完全只能看', ariaLabel: `限制 ${f.about_username}`, onclick: act('limit') }),
+          el('button', { type: 'button', className: 'pill ban', textContent: '封禁', title: '登录不了', ariaLabel: `封禁 ${f.about_username}`, onclick: act('ban') })]),
+          el('button', { type: 'button', className: 'pill end', textContent: '已受理', title: '归到「已处理」，不处罚 TA', ariaLabel: `已受理对 ${f.about_username} 的举报`, onclick: act('done') })));
+  }
+
+  const askBan = (username) => confirm(`封禁 ${username}？TA 会登录不了，已经登录的也会退出，直到你在「用户」里解除。`);
+  function handle(btn, f, what) {
+    if (what === 'ban' && !f.about_banned_at && !askBan(f.about_username)) return;
+    busy(btn, $('#pageMsg'), async () => {
+      await must(sb.rpc('handle_report', { which: f.id, what }));
+      await loadFeedback();
+    });
+  }
+  // 去「用户」里找这个人
+  function showUser(username) {
+    $('#userSearch').value = username;
+    $('#userKind input[value=all]').checked = true;
+    location.hash = '#users';
+  }
+
+  function dropFeedback(btn, f, kind) {
+    if (!confirm(`删除这条${kind}？删了就不能恢复。`)) return;
+    busy(btn, $('#pageMsg'), async () => {
+      await must(sb.rpc('delete_feedback', { which: f.id }));
+      await loadFeedback();
+      say($('#pageMsg'), '删掉了');
+    });
+  }
+
+  /* ---------- 用量和用户 ---------- */
+  let users = [];
+  let writing = null; // 正在给谁写消息
+  let draft = '';
+  const sentOpen = new Set(); // 「发过 N 条消息」展开着的
+  let asking = null; // 正在问要不要删的用户的 id
+  const mb = (bytes) => { const x = bytes / 1048576; return x >= 100 || x === 0 ? String(Math.round(x)) : x < .1 ? '<0.1' : x.toFixed(1); };
+  const barOf = (bytes, limit) => {
+    const k = limit ? Math.min(1, bytes / 1048576 / limit) : 1;
+    const bar = el('span', { className: `bar${k >= .9 ? ' full' : ''}` }, el('i'));
+    bar.firstChild.style.width = `${k * 100}%`;
+    return bar;
+  };
+
+  async function loadUsers() {
+    const [all, feedback] = await Promise.all([must(sb.rpc('admin_overview')), must(sb.rpc('all_feedback'))]);
+    users = all.users.map((u) => ({ ...u, reports: feedback.filter((f) => f.about === u.id) }));
+    const { site } = all;
+    $('#total').replaceChildren(
+      el('div', { className: 'total' }, el('span', { textContent: '全站图片（包括头像）' }), el('span', {}, el('b', { textContent: mb(site.bytes) }), ` / ${site.limit_mb} MB`)),
+      barOf(site.bytes, site.limit_mb),
+      el('p', { className: 'msg', textContent: `${site.files} 个文件 · ${users.length} 个用户` }));
+    renderUsage();
+    renderUsers();
+  }
+
+  // 搜索：昵称和用户名里有这几个字的
+  const found = (box) => {
+    const q = $(box).value.trim().toLowerCase();
+    return users.filter((u) => [u.username, u.nickname || ''].some((x) => x.toLowerCase().includes(q)));
+  };
+
+  // 拿来的时候就是按用量从多到少排的，网站主人自己永远在最后
+  function renderUsage() {
+    const list = found('#usageSearch');
+    if ($('#usageSort input:checked').value === 'name') list.sort((a, b) => a.owner - b.owner || a.username.localeCompare(b.username, 'en'));
+    if (!list.length) { $('#usage').replaceChildren(el('p', { className: 'empty', textContent: '没有找到' })); return; }
+    const heads = ['用户', '占用 MB', '组', '标签', '排序', '留言'];
+    $('#usage').replaceChildren(el('table', {},
+      el('thead', {}, el('tr', {}, ...heads.map((x) => el('th', { scope: 'col', textContent: x })))),
+      el('tbody', {}, ...list.map((u) => el('tr', {},
+        el('th', { scope: 'row' }, nameOf(u), el('small', { textContent: `@${u.username}` })),
+        el('td', {}, mb(u.bytes), el('small', { textContent: `/ ${u.limit_mb}` })),
+        ...[u.groups, u.items, u.ranked, u.comments].map((n) => el('td', { textContent: n })))))));
+  }
+
+  // 所有用户：按用户名；举报次数：也是所有人，被举报得多的在前；受限：先是只受限的，然后是同时也封禁了的，各自按用户名；封禁：封禁了的。网站主人永远在最后
+  const KINDS = { all: () => true, reported: () => true, limited: (u) => u.limited_at, banned: (u) => u.banned_at };
+  function renderUsers() {
+    const kind = $('#userKind input:checked').value;
+    $('#userTotal').replaceChildren('一共注册了 ', el('b', { textContent: users.length }), ' 个人');
+    for (const x of ['limited', 'banned']) $(`#userKind input[value=${x}] + span`).textContent = `${{ limited: '受限', banned: '封禁' }[x]} ${users.filter(KINDS[x]).length}`;
+    const last = (u) => (u.owner ? 2 : kind === 'limited' && u.banned_at ? 1 : 0);
+    const list = found('#userSearch').filter(KINDS[kind]).sort((a, b) => last(a) - last(b)
+      || (kind === 'reported' ? b.reports.length - a.reports.length : 0) || a.username.localeCompare(b.username, 'en'));
+    const none = $('#userSearch').value.trim() ? '没有找到' : { limited: '没有受限的人', banned: '没有封禁的人' }[kind];
+    $('#users').replaceChildren(list.length ? el('ul', {}, ...list.map(userRow)) : el('p', { className: 'empty', textContent: none }));
+  }
+
+  function userRow(u) {
+    const face = el('span', { className: 'ava', ariaHidden: 'true' });
+    if (u.avatar) face.append(el('img', { src: sb.storage.from('avatars').getPublicUrl(u.avatar).data.publicUrl, alt: '' }));
+    else face.textContent = [...nameOf(u)][0].toUpperCase();
+    const joined = new Date(u.created_at);
+    const both = !!(u.limited_at && u.banned_at); // 同时受限和封禁的才能删除
+    const row = el('li', { className: 'user' }, el('div', { className: 'who' }, face,
+      el('div', {}, el('span', { textContent: nameOf(u) }),
+        el('small', { textContent: `@${u.username} · ${joined.getFullYear()} 年 ${dayOf(joined)}加入` })),
+      u.owner ? el('span', { className: 'tag', textContent: '开发者' })
+        : el('button', { type: 'button', className: 'cancel', textContent: '删除', ariaLabel: `删除 ${u.username}`, ariaExpanded: String(both && asking === u.id),
+          disabled: !both, title: both ? '' : '要先受限并且封禁，才能删除',
+          onclick: () => { asking = asking === u.id ? null : u.id; say($('#pageMsg'), ''); renderUsers(); document.querySelector('.confirm input')?.focus(); } })));
+    const reports = u.reports.length ? [el('details', { className: 'reports' }, el('summary', { textContent: `被举报 ${u.reports.length} 次` }),
+      ...u.reports.map((f) => el('div', {}, el('small', { textContent: `举报人：${metaOf(f)}` }), el('p', { textContent: f.body }), ...quoteOf(f),
+        ...(f.decision ? [el('small', { textContent: decisionOf(f) })] : []))))] : [];
+    if (u.owner) { row.append(...reports); return row; }
+    const toggle = (key, label) => el('label', { className: 'switch' },
+      el('input', { type: 'checkbox', role: 'switch', checked: !!u[key], ariaLabel: `${u.username} ${label}`, onchange: (e) => limit(e.target, u, key) }), label);
+    row.append(el('div', { className: 'acts' }, toggle('limited_at', '受限'), toggle('banned_at', '封禁'),
+      el('button', { type: 'button', className: 'quiet', textContent: '发消息', ariaLabel: `给 ${u.username} 发消息`, ariaExpanded: String(writing === u.id),
+        onclick: () => { writing = writing === u.id ? null : u.id; draft = ''; say($('#pageMsg'), ''); renderUsers(); document.querySelector('.write textarea')?.focus(); } })));
+    if (writing === u.id) row.append(writeBox(u));
+    for (const [key, label] of [['limited_at', '受限'], ['banned_at', '封禁']]) {
+      if (u[key]) row.append(el('p', { className: 'banned', textContent: `已${label} ${lasted(u[key])}（${timeOf(u[key])} 开始）` }));
+    }
+    row.append(...reports);
+    if (u.notices.length) row.append(el('details', { className: 'reports sent', open: sentOpen.has(u.id), ontoggle: (e) => sentOpen[e.target.open ? 'add' : 'delete'](u.id) },
+      el('summary', { textContent: `发过 ${u.notices.length} 条消息` }),
+      ...u.notices.map((n) => el('div', {}, el('small', {}, `${timeOf(n.created_at)} · ${n.read_at ? `${timeOf(n.read_at)} 看过` : '还没看'}`,
+        ...(n.read_at ? [] : [el('button', { type: 'button', className: 'quiet', textContent: '撤回', ariaLabel: `撤回给 ${u.username} 的这条消息`, onclick: (e) => undoNotice(e.currentTarget, n) })])),
+        el('p', { textContent: n.body })))));
+    if (both && asking === u.id) row.append(confirmBox(u));
+    return row;
+  }
+
+  // 给一个人发消息：显示在 TA 的消息中心里，看过就消失。写到一半去搜索、切换，字还在
+  const MAX_NOTICE = 500;
+  function writeBox(u) {
+    const count = el('small', { textContent: `${draft.length}/${MAX_NOTICE}` });
+    const box = el('textarea', { value: draft, maxLength: MAX_NOTICE, ariaLabel: `给 ${u.username} 的消息`, placeholder: 'TA 会在消息中心里看到' });
+    const send = el('button', { className: 'send-btn', textContent: '发送', disabled: !draft.trim() });
+    const msg = el('p', { className: 'msg', role: 'status' });
+    box.oninput = () => { draft = box.value; count.textContent = `${draft.length}/${MAX_NOTICE}`; send.disabled = !draft.trim(); };
+    return el('form', { className: 'write', onsubmit: (e) => {
+      e.preventDefault();
+      if (!draft.trim()) return;
+      busy(send, msg, async () => {
+        await must(sb.rpc('send_notice', { u: u.id, what: draft }));
+        writing = null;
+        draft = '';
+        sentOpen.add(u.id); // 发完在下面能看到刚发的这条
+        await loadUsers();
+      });
+    } }, el('b', { textContent: `发给 ${nameOf(u)}` }), box, count,
+    ...(u.banned_at ? [el('small', { textContent: 'TA 被封禁了，解除以后才看得到。' })] : []),
+    el('div', { className: 'two' }, el('button', { type: 'button', textContent: '取消', onclick: () => { writing = null; draft = ''; renderUsers(); } }), send), msg);
+  }
+  function undoNotice(btn, n) {
+    if (!confirm('撤回这条消息？TA 就看不到了。')) return;
+    busy(btn, $('#pageMsg'), async () => {
+      try {
+        await must(sb.rpc('undo_notice', { which: n.id }));
+      } finally {
+        await loadUsers(); // 撤不回来的话，是 TA 刚刚看过了
+      }
+    });
+  }
+
+  // 两个开关：受限、封禁（封禁先问一次）
+  async function limit(box, u, key) {
+    if (key === 'banned_at' && box.checked && !askBan(u.username)) { box.checked = false; return; }
+    const on = { limited_at: !!u.limited_at, banned_at: !!u.banned_at, [key]: box.checked };
+    await busy(box, $('#pageMsg'), async () => {
+      try {
+        await must(sb.rpc('set_limits', { u: u.id, limited: on.limited_at, banned: on.banned_at }));
+      } catch (e) {
+        box.checked = !box.checked;
+        throw e;
+      }
+      if (asking === u.id) asking = null;
+      await loadUsers();
+      document.querySelector(`#users [aria-label="${u.username} ${{ limited_at: '受限', banned_at: '封禁' }[key]}"]`)?.focus({ focusVisible: false });
+    });
+  }
+
+  // 删除之前：说清楚会删掉什么，要输入用户名才能点
+  function confirmBox(u) {
+    const what = [
+      u.led && `TA 当组长的 ${u.led} 个组${u.others ? `，连同里面另外 ${u.others} 个人添加的东西` : ''}`,
+      u.items && `TA 添加的 ${u.items} 个标签`,
+      u.comments && `TA 写的 ${u.comments} 条留言，和别人对它们的回复`,
+      u.uploads && `TA 传的 ${u.uploads} 个图片文件，传到别人标签里的也算`,
+      '账号、头像、好友、投票和反馈',
+    ].filter(Boolean);
+    const input = el('input', { ariaLabel: '输入用户名确认', autocomplete: 'off', autocapitalize: 'none', spellcheck: false, placeholder: u.username });
+    const yes = el('button', { className: 'danger-btn', textContent: '永久删除', disabled: true });
+    const no = el('button', { type: 'button', textContent: '取消', onclick: () => { asking = null; renderUsers(); } });
+    const msg = el('p', { className: 'msg', role: 'status' });
+    input.oninput = () => { yes.disabled = input.value.trim().toLowerCase() !== u.username; };
+    return el('form', { className: 'confirm', onsubmit: (e) => { e.preventDefault(); if (!yes.disabled) removeUser(u, yes, [input, no], msg); } },
+      el('b', { textContent: `删除 ${u.username}？不能恢复。会删掉：` }),
+      el('ul', {}, ...what.map((x) => el('li', { textContent: x }))),
+      ...(u.unrank ? [el('p', { textContent: `TA 排过的别人的 ${u.unrank} 个标签会放回待评区。` })] : []),
+      ...(u.reports.length ? [el('p', { textContent: '对 TA 的举报会留在「已处理」里。' })] : []),
+      el('label', {}, `输入 ${u.username} 确认：`, input),
+      el('div', { className: 'two' }, no, yes), msg);
+  }
+
+  async function removeFiles(bucket, names, onDone) {
+    for (let i = 0; i < names.length; i += 100) {
+      await must(sb.storage.from(bucket).remove(names.slice(i, i + 100)));
+      onDone(Math.min(100, names.length - i));
+    }
+  }
+
+  // 先清内容，再删图片文件，都干净了最后才删账号。中间断了，再点一次会从头接着删
+  function removeUser(u, btn, others, msg) {
+    let cleared = false;
+    let done = 0;
+    const count = (n) => { done += n; say(msg, `正在删图片…（${done} 个）`); };
+    others.forEach((x) => { x.disabled = true; });
+    return busy(btn, msg, async () => {
+      try {
+        say(msg, '正在清掉 TA 的内容…');
+        const extra = await must(sb.rpc('clear_user', { u: u.id }));
+        cleared = true;
+        await removeFiles('photos', extra, count);
+        let last = '';
+        for (;;) {
+          const files = await must(sb.rpc('user_files', { u: u.id })); // 一次最多 1000 个
+          const now = JSON.stringify(files);
+          if (!files.photos.length && !files.avatars.length) break;
+          if (now === last) throw new Error('有图片没删掉，请再点一次「永久删除」');
+          last = now;
+          await removeFiles('photos', files.photos, count);
+          await removeFiles('avatars', files.avatars, count);
+        }
+        say(msg, '正在删账号…');
+        await must(sb.rpc('delete_user', { u: u.id }));
+      } catch (e) {
+        others.forEach((x) => { x.disabled = false; });
+        throw cleared ? new Error(`内容已经清掉了，但是账号还没删掉：${errMsg(e)}`) : e;
+      }
+      asking = null;
+      await loadUsers();
+      say($('#pageMsg'), `${u.username} 删掉了`);
+    });
+  }
+
+  $('#userSearch').oninput = $('#userKind').onchange = () => { asking = null; renderUsers(); };
+  $('#usageSearch').oninput = renderUsage;
+  $('#usageSort').onchange = renderUsage;
+  addEventListener('hashchange', go);
+
+  $('#loginForm').onsubmit = (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const username = f.elements.username.value.trim().toLowerCase();
+    const password = f.elements.password.value;
+    if (!username || !password) { say($('#loginMsg'), '请填用户名和密码', true); return; }
+    busy(f.querySelector('button'), $('#loginMsg'), async () => {
+      await must(sb.auth.signInWithPassword({ email: `${username}@${cfg.accountEmailDomain || 'fromhang2la.app'}`, password }));
+      f.reset();
+      await open();
+    });
+  };
+
+  $('#logout').onclick = (e) => busy(e.currentTarget, $('#status'), async () => {
+    await must(sb.auth.signOut({ scope: 'local' }));
+    fresh = null;
+    show('login');
+  });
+
+  $('#makeForm').onsubmit = (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const people = Number(f.elements.people.value);
+    const days = Number(f.elements.days.value);
+    busy(f.querySelector('.main-btn'), $('#makeMsg'), async () => {
+      const code = await must(sb.rpc('make_invite', { people, days }));
+      const until = dayOf(Date.now() + days * 86400000);
+      fresh = { code, until, info: `${people} 个人用 · ${until}到期` };
+      await refresh();
+    });
+  };
+  $('#copyCode').onclick = () => copy(fresh.code, $('#makeMsg'));
+  $('#copyAll').onclick = () => copy(`锐评邀请码：${fresh.code}（${fresh.until}前有效） 打开 ${siteUrl} ，点「登录 / 注册」→「注册」`, $('#makeMsg'));
+
+  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) show('', 'config.js 还没填好');
+  else if (!window.supabase?.createClient) show('', '加载 Supabase 失败，请检查网络后刷新页面');
+  else {
+    // 自己单独记登录状态：和锐评的登录互不影响，在这里退出不会让那边也退出
+    sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { storageKey: 'ruiping-invite' } }); // 名字没跟着网页改，以前登录过的不用重新登录
+    open();
+  }
+</script>
+</body>
+</html>

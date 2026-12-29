@@ -10,7 +10,7 @@ window.FOODRANK_CONFIG = {
   // 一般不用改；只有 Supabase 拒绝这个域名时才换，而且要在大家注册之前定好。
   // accountEmailDomain: 'fromhang2la.app',
   // 网页上要不要显示「注册」。false = 只能登录。
-  // 注册要有邀请码，网站主人在「网站地址/invite.html」生成。
+  // 注册要有邀请码，网站主人在「网站地址/admin.html」生成。
   // 开放注册除了这里是 true，还要先运行 supabase/upgrade-limits.sql，再在 Supabase 后台
   // Authentication → Sign In / Providers 打开「Allow new users to sign up」。后台没打开的话，注册会提示「现在不开放注册」。
   allowSignup: true,
